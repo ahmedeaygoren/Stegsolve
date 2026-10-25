@@ -94,3 +94,39 @@ def test_lab_combiner():
     data = res.json()
     assert data["operation"] == "XOR"
     assert "result_url" in data
+
+
+def test_lab_audio_lsb(tmp_path):
+    # Create dummy WAV in testimages or upload
+    import wave
+    import numpy as np
+    dummy_wav = os.path.join("uploads", "test_audio_lab.wav")
+    samples = np.zeros(1000, dtype=np.int16)
+    flag_bytes = b"CTF{audio_lab_works}\x00"
+    bits = np.unpackbits(np.frombuffer(flag_bytes, dtype=np.uint8))
+    for i, b in enumerate(bits):
+        samples[i] = b
+
+    with wave.open(dummy_wav, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(8000)
+        wf.writeframes(samples.tobytes())
+
+    try:
+        res = client.post("/api/lab/audio-lsb", json={
+            "demo": "test_audio_lab.wav",
+            "channel": "left",
+            "bit": 0,
+            "bit_order": "msb_first",
+            "step": 1,
+            "offset": 0
+        })
+        assert res.status_code == 200
+        data = res.json()
+        assert "ascii_preview" in data
+        assert "CTF{audio_lab_works}" in data["ascii_preview"]
+        assert "download_token" in data
+    finally:
+        if os.path.exists(dummy_wav):
+            os.remove(dummy_wav)

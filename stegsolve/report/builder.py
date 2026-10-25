@@ -48,7 +48,9 @@ class ReportBuilder:
             "decoded_findings": [df.to_dict() for df in ctx.decoded_findings],
             "qr_findings": [qf.to_dict() for qf in ctx.qr_findings],
             "stats": ctx.stats,
-            "reports_generated": ctx.reports_generated
+            "reports_generated": ctx.reports_generated,
+            "gps_info": ctx.gps_info,
+            "timeline": ctx.timeline
         }
         json_path = os.path.join(ctx.output_dir, "report_summary.json")
         with open(json_path, "w", encoding="utf-8") as jf:

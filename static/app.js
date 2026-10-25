@@ -510,6 +510,10 @@ function renderReport(report) {
       ? report.raw_flags_text.trim()
       : (rawFlags.length > 0 ? JSON.stringify(rawFlags, null, 2) : "Bu analizde otomatik regex ile bayrak yakalanamadı.");
 
+  // OSINT GPS Haritası ve Adli Zaman Çizelgesi
+  renderGpsMap(report.gps_info);
+  renderTimeline(report.timeline || []);
+
   renderIocCards(report.strings_findings || {});
 
   const specCard = document.getElementById("spectrogramCard");
@@ -1055,4 +1059,151 @@ function prevImage(e) {
 
 function closeModal() {
   document.getElementById("imageModal").style.display = "none";
+}
+
+// -------------------------------------------------------------
+// OSINT GPS Haritası & Adli Zaman Çizelgesi (Leaflet & Timeline)
+// -------------------------------------------------------------
+let leafletMapInstance = null;
+
+function renderGpsMap(gps) {
+  const card = document.getElementById("gpsCard");
+  if (!card) return;
+
+  if (!gps || gps.latitude === undefined || gps.longitude === undefined) {
+    card.style.display = "none";
+    if (leafletMapInstance) {
+      try { leafletMapInstance.remove(); } catch (e) {}
+      leafletMapInstance = null;
+    }
+    return;
+  }
+
+  card.style.display = "block";
+  const badge = document.getElementById("gpsCoordBadge");
+  if (badge) {
+    badge.innerText = `Enlem: ${gps.latitude.toFixed(6)}, Boylam: ${gps.longitude.toFixed(6)}${gps.altitude ? ` • Rakım: ${gps.altitude}m` : ''}`;
+  }
+
+  const actionsEl = document.getElementById("gpsActionLinks");
+  if (actionsEl) {
+    const lat = gps.latitude;
+    const lon = gps.longitude;
+    actionsEl.innerHTML = `
+      <a href="https://www.google.com/maps?q=${lat},${lon}" target="_blank" class="btn-secondary">🗺️ Google Maps'te Aç</a>
+      <a href="https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=16/${lat}/${lon}" target="_blank" class="btn-secondary">🌍 OpenStreetMap'te Aç</a>
+      <button class="btn-secondary" onclick="copyText('${lat}, ${lon}')">📋 Koordinatları Kopyala</button>
+    `;
+  }
+
+  if (typeof L !== "undefined") {
+    setTimeout(() => {
+      const mapContainer = document.getElementById("leafletMap");
+      if (!mapContainer) return;
+      if (leafletMapInstance) {
+        try { leafletMapInstance.remove(); } catch (e) {}
+        leafletMapInstance = null;
+      }
+
+      try {
+        leafletMapInstance = L.map("leafletMap").setView([gps.latitude, gps.longitude], 15);
+        L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+          maxZoom: 19,
+          attribution: "© OpenStreetMap Katkıda Bulunanlar"
+        }).addTo(leafletMapInstance);
+
+        const marker = L.marker([gps.latitude, gps.longitude]).addTo(leafletMapInstance);
+        marker.bindPopup(`<b>📍 EXIF GPS Konumu</b><br>Enlem: ${gps.latitude}<br>Boylam: ${gps.longitude}${gps.altitude ? `<br>Rakım: ${gps.altitude}m` : ''}`).openPopup();
+        leafletMapInstance.invalidateSize();
+      } catch (err) {
+        console.warn("Leaflet map hatası:", err);
+      }
+    }, 150);
+  }
+}
+
+function renderTimeline(events) {
+  const card = document.getElementById("timelineCard");
+  const container = document.getElementById("timelineContainer");
+  if (!card || !container) return;
+
+  if (!events || events.length === 0) {
+    card.style.display = "none";
+    return;
+  }
+
+  card.style.display = "block";
+  container.innerHTML = events.map((ev) => {
+    const isAnomaly = ev.anomaly;
+    const borderColor = isAnomaly ? "var(--accent-red)" : "var(--border-color)";
+    const icon = isAnomaly ? "⚠️" : "🕒";
+    const warnHtml = ev.warning ? `<div style="font-size:12px;color:var(--accent-red);font-weight:700;margin-top:4px;">${escapeHtml(ev.warning)}</div>` : "";
+
+    return `
+    <div style="background:#060a12;border:1px solid ${borderColor};border-radius:8px;padding:12px;display:flex;align-items:center;gap:12px;">
+      <div style="font-size:20px;">${icon}</div>
+      <div style="flex:1;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+          <strong style="color:#fff;font-size:14px;">${escapeHtml(ev.label)}</strong>
+          <span class="demo-badge">${escapeHtml(ev.source)}</span>
+        </div>
+        <div style="font-family:var(--font-mono);font-size:13px;color:var(--accent-cyan);margin-top:2px;">
+          ${escapeHtml(ev.timestamp)}
+        </div>
+        ${warnHtml}
+      </div>
+    </div>`;
+  }).join("");
+}
+
+// -------------------------------------------------------------
+// WAV Ses LSB Steganografi Laboratuvarı Fonksiyonu
+// -------------------------------------------------------------
+async function runLabAudioLsbExtract() {
+  if (!currentReport || !currentReport.report_id) {
+    alert("Önce bir analiz raporu seçmelisiniz.");
+    return;
+  }
+
+  const channel = document.getElementById("labAudioChannel").value;
+  const bit = parseInt(document.getElementById("labAudioBit").value, 10);
+  const bit_order = document.getElementById("labAudioBitOrder").value;
+  const step = parseInt(document.getElementById("labAudioStep").value, 10);
+
+  const resBox = document.getElementById("labAudioResultBox");
+  resBox.style.display = "block";
+  document.getElementById("labAudioAsciiPreview").innerText = "Ses LSB verisi ayıklanıyor...";
+
+  try {
+    const res = await fetch("/api/lab/audio-lsb", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        report_id: currentReport.report_id,
+        channel,
+        bit,
+        bit_order,
+        step,
+        offset: 0
+      })
+    });
+
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || "Ses LSB çıkarma hatası.");
+    }
+
+    const data = await res.json();
+    document.getElementById("labAudioBytesCount").innerText = `${data.total_bytes} Bayt Çıkarıldı`;
+    document.getElementById("labAudioAsciiPreview").innerText = data.ascii_preview || "(Boş veya ASCII olmayan veri)";
+
+    const btnDownload = document.getElementById("btnLabAudioDownload");
+    if (btnDownload && data.download_token) {
+      btnDownload.onclick = () => {
+        window.location.href = `/api/lab/download-raw?token=${encodeURIComponent(data.download_token)}`;
+      };
+    }
+  } catch (err) {
+    document.getElementById("labAudioAsciiPreview").innerText = "Hata: " + err.message;
+  }
 }

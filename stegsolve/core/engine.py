@@ -21,6 +21,7 @@ from ..analyzers.visual import VisualAnalyzer
 from ..analyzers.heatmap import EntropyHeatmapAnalyzer
 from ..analyzers.decoder import DecodeWizardAnalyzer
 from ..analyzers.audio import AudioAnalyzer
+from ..analyzers.wav_lsb import WavLsbAnalyzer
 from ..report.builder import ReportBuilder
 
 
@@ -51,8 +52,9 @@ class StegoEngine:
         self.analyzers.append(BinwalkAnalyzer())
         self.analyzers.append(SteghideAnalyzer())
 
-        # 5. Audio / Frequency Domain
+        # 5. Audio / Frequency Domain & PCM LSB
         self.analyzers.append(AudioAnalyzer())
+        self.analyzers.append(WavLsbAnalyzer())
 
         # 6. Multi-Pass Decoder Wizard
         self.analyzers.append(DecodeWizardAnalyzer())

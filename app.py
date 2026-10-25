@@ -9,6 +9,7 @@ import shutil
 import asyncio
 import datetime
 import contextlib
+import wave
 from typing import Optional, List, Dict, Any
 
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Query, BackgroundTasks
@@ -17,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 
 from stegsolve.core.engine import StegoEngine
 from stegsolve.core.models import AnalysisContext
+from stegsolve.analyzers.wav_lsb import WavLsbAnalyzer
 from stegsolve.lab.extractor import extract_custom_data
 from stegsolve.lab.combiner import combine_images
 from Stegsolve import StegoAnalyzer
@@ -405,6 +407,8 @@ def _load_or_build_report_summary(report_dir: str) -> Dict[str, Any]:
     data.setdefault("decoded_findings", [])
     data.setdefault("qr_findings", [])
     data.setdefault("strings_findings", {})
+    data.setdefault("gps_info", None)
+    data.setdefault("timeline", [])
 
     return data
 
@@ -880,6 +884,88 @@ async def lab_download_raw_bytes(token: str = Query(...)):
         media_type="application/octet-stream",
         headers={"Content-Disposition": 'attachment; filename="stegsolve_extracted_data.bin"'}
     )
+
+
+@app.post("/api/lab/audio-lsb")
+async def lab_audio_lsb(payload: Dict[str, Any]):
+    """İnteraktif parametrelerle WAV ses dosyasından LSB verisi ayıklar."""
+    report_id = payload.get("report_id", "")
+    filename = payload.get("filename", "")
+    demo = payload.get("demo", "")
+
+    target_audio = None
+    if demo:
+        cand = os.path.join(TESTIMAGES_DIR, _sanitize_filename(demo))
+        if os.path.isfile(cand):
+            target_audio = cand
+        else:
+            cand_up = os.path.join(UPLOADS_DIR, _sanitize_filename(demo))
+            if os.path.isfile(cand_up):
+                target_audio = cand_up
+    elif report_id:
+        report_dir = _resolve_report_dir(report_id)
+        if filename:
+            cand = os.path.abspath(os.path.join(report_dir, filename))
+            if cand.startswith(os.path.abspath(report_dir)) and os.path.isfile(cand):
+                target_audio = cand
+        if not target_audio:
+            summ = _load_or_build_report_summary(report_dir)
+            if summ.get("file_path") and os.path.isfile(summ["file_path"]):
+                target_audio = summ["file_path"]
+
+    if not target_audio or not os.path.isfile(target_audio):
+        raise HTTPException(status_code=400, detail="Hedef ses dosyası bulunamadı.")
+
+    channel = payload.get("channel", "left")
+    bit = int(payload.get("bit", 0))
+    bit_order = payload.get("bit_order", "msb_first")
+    step = max(1, int(payload.get("step", 1)))
+    offset = max(0, int(payload.get("offset", 0)))
+
+    try:
+        with wave.open(target_audio, "rb") as wf:
+            n_channels = wf.getnchannels()
+            sampwidth = wf.getsampwidth()
+            n_frames = wf.getnframes()
+            raw_frames = wf.readframes(min(n_frames, 2000000))
+
+        samples = WavLsbAnalyzer._parse_pcm_samples(raw_frames, sampwidth)
+        if samples is None or len(samples) == 0:
+            raise ValueError("Desteklenmeyen PCM formatı veya boş ses.")
+
+        if n_channels >= 2:
+            usable = (len(samples) // n_channels) * n_channels
+            multi = samples[:usable].reshape(-1, n_channels)
+            if channel == "left":
+                stream = multi[:, 0]
+            elif channel == "right":
+                stream = multi[:, 1]
+            else:
+                stream = samples
+        else:
+            stream = samples
+
+        sub_stream = stream[offset::step]
+        bits = (sub_stream >> bit) & 1
+        raw_bytes = WavLsbAnalyzer._bits_to_bytes(bits, bit_order=bit_order)[:32768]
+
+        ascii_chars = []
+        for b in raw_bytes[:1024]:
+            ascii_chars.append(chr(b) if 32 <= b <= 126 or b in (10, 13, 9) else ".")
+        ascii_prev = "".join(ascii_chars)
+        hex_prev = " ".join(f"{b:02X}" for b in raw_bytes[:256])
+
+        token = uuid.uuid4().hex[:16]
+        lab_data_cache[token] = raw_bytes
+
+        return {
+            "ascii_preview": ascii_prev,
+            "hex_preview": hex_prev,
+            "total_bytes": len(raw_bytes),
+            "download_token": token
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"WAV LSB ayıklama hatası: {str(e)}")
 
 
 @app.post("/api/lab/combine")

@@ -5,7 +5,8 @@ import shutil
 import subprocess
 import glob
 import re
-from typing import List, Optional
+import json
+from typing import List, Optional, Dict, Any
 from ..core.base import BaseAnalyzer
 from ..core.models import AnalysisContext
 
@@ -35,7 +36,7 @@ def run_command_with_timeout(cmd: List[str], timeout: int = 15) -> tuple[int, st
 
 class ExifToolAnalyzer(BaseAnalyzer):
     name = "ExifToolAnalyzer"
-    description = "Metadata ve XMP verilerini ayrıştırır"
+    description = "Metadata, GPS koordinatları ve adli zaman çizelgesini (Timeline) ayrıştırır"
     category = "metadata"
 
     def run(self, ctx: AnalysisContext) -> None:
@@ -52,7 +53,86 @@ class ExifToolAnalyzer(BaseAnalyzer):
             ctx.reports_generated["exif"] = report_file
             ctx.search_flags_in_text("ExifTool", out)
 
-            # Metadata XML / XMP export
+            # 1. Sayısal JSON formatında GPS ve Timeline çekimi
+        ret_j, out_j, _ = run_command_with_timeout([exe, "-json", "-n", ctx.file_path], timeout=10)
+        if ret_j == 0 and out_j:
+            try:
+                records = json.loads(out_j)
+                if records and isinstance(records, list):
+                    meta = records[0]
+
+                    # GPS Ayrıştırma
+                    lat = meta.get("GPSLatitude")
+                    lon = meta.get("GPSLongitude")
+                    alt = meta.get("GPSAltitude")
+                    if lat is not None and lon is not None:
+                        try:
+                            f_lat = float(lat)
+                            f_lon = float(lon)
+                            f_alt = float(alt) if alt is not None else None
+                            ctx.gps_info = {
+                                "latitude": f_lat,
+                                "longitude": f_lon,
+                                "altitude": f_alt,
+                                "position_str": f"{f_lat:.6f}, {f_lon:.6f}",
+                                "google_maps_url": f"https://www.google.com/maps?q={f_lat},{f_lon}",
+                                "osm_url": f"https://www.openstreetmap.org/?mlat={f_lat}&mlon={f_lon}#map=16/{f_lat}/{f_lon}"
+                            }
+                            ctx.emit(
+                                self.name,
+                                f"📍 GPS Konum Bilgisi Tespit Edildi: {f_lat:.6f}, {f_lon:.6f}" + (f" (Rakım: {f_alt}m)" if f_alt else ""),
+                                "success"
+                            )
+                        except (ValueError, TypeError):
+                            pass
+
+                    # Timeline (Adli Zaman Çizelgesi) Ayrıştırma
+                    timeline_fields = [
+                        ("DateTimeOriginal", "Orijinal Çekim Tarihi", "Kamera Sensörü / EXIF"),
+                        ("CreateDate", "Sayısallaştırma Tarihi", "Donanım Kaydı"),
+                        ("ModifyDate", "Yazılım Değiştirme Tarihi", "Düzenleme Yazılımı"),
+                        ("FileModifyDate", "Dosya Değişiklik Tarihi", "İşletim Sistemi Dosya Sistemi"),
+                        ("GPSDateTime", "GPS Uydu Zaman Damgası", "GPS Alıcısı / GNSS"),
+                    ]
+                    events = []
+                    for k, label, src in timeline_fields:
+                        val = meta.get(k)
+                        if val and isinstance(val, str) and len(val.strip()) >= 10:
+                            clean_val = val.strip()
+                            events.append({
+                                "field": k,
+                                "timestamp": clean_val,
+                                "label": label,
+                                "source": src,
+                                "anomaly": False
+                            })
+
+                    def _parse_ts(e):
+                        raw = e["timestamp"]
+                        parts = raw.split(" ")
+                        if len(parts) >= 2:
+                            return parts[0].replace(":", "-") + " " + parts[1]
+                        return raw
+
+                    events.sort(key=_parse_ts)
+
+                    dto = meta.get("DateTimeOriginal")
+                    fmd = meta.get("FileModifyDate")
+                    if dto and fmd and isinstance(dto, str) and isinstance(fmd, str):
+                        clean_dto = dto.split(" ")[0].replace(":", "")
+                        clean_fmd = fmd.split(" ")[0].replace(":", "")
+                        if clean_dto.isdigit() and clean_fmd.isdigit() and int(clean_dto) > int(clean_fmd):
+                            for ev in events:
+                                if ev["field"] == "DateTimeOriginal":
+                                    ev["anomaly"] = True
+                                    ev["warning"] = "⚠️ Anomali: Çekim tarihi dosya kayıt tarihinden daha yeni görünüyor (Olası manipülasyon / Timestomping)!"
+                            ctx.emit(self.name, "⚠️ Olası zaman manipülasyonu (Timestomping) tespit edildi!", "warning")
+
+                    ctx.timeline = events
+            except Exception:
+                pass
+
+        # Metadata XML / XMP export
             xml_file = os.path.join(ctx.output_dir, "extracted_metadata.xml")
             ret_x, out_x, _ = run_command_with_timeout([exe, "-X", ctx.file_path], timeout=10)
             if ret_x == 0 and out_x:

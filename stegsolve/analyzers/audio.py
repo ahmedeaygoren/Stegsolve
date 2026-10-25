@@ -1,9 +1,11 @@
 """Audio spectrogram generator and DTMF (touch-tone) frequency analyzer."""
 
 import os
+import re
 import shutil
 import wave
 import numpy as np
+from PIL import Image
 from typing import List, Tuple
 from ..core.base import BaseAnalyzer
 from ..core.models import AnalysisContext
@@ -40,7 +42,10 @@ class AudioAnalyzer(BaseAnalyzer):
             ctx.add_extracted_file(spectro_path, source="Audio Spectrogram", category="image")
             ctx.emit(self.name, f"🎵 Ses frekans spektrogramı oluşturuldu: {os.path.basename(spectro_path)}", "success")
 
-        # 2. If file is wav or can be converted to temporary wav, run DTMF analysis
+            # 2. Spektrogram OCR Analizi (Görsel Ses Bayraklarını Okuma)
+            self._run_spectrogram_ocr(ctx, spectro_path, spectro_dir)
+
+        # 3. If file is wav or can be converted to temporary wav, run DTMF analysis
         wav_target = None
         ext = os.path.splitext(ctx.file_path)[1].lower()
         if ext == ".wav":
@@ -128,3 +133,56 @@ class AudioAnalyzer(BaseAnalyzer):
             result_str = "".join(detected_keys)
             ctx.emit("DTMF", f"☎️ DTMF Tuş Tonları Çözümlendi: {result_str}", "success")
             ctx.search_flags_in_text("DTMF", result_str)
+
+    def _run_spectrogram_ocr(self, ctx: AnalysisContext, spectro_path: str, spectro_dir: str) -> None:
+        """Spektrogram görseli üzerinde kontrast/inversiyon ön işleminden sonra Tesseract OCR çalıştırır."""
+        tess_exe = shutil.which("tesseract")
+        if not tess_exe or not os.path.isfile(spectro_path):
+            return
+
+        try:
+            with Image.open(spectro_path) as img:
+                w, h = img.size
+                # Sağ ve alttaki frekans/lejant cetvelini kırp
+                crop_w = max(50, w - 85)
+                crop_h = max(50, h - 35)
+                cropped = img.crop((0, 0, crop_w, crop_h)).convert("L")
+
+                # İnversiyon & yüksek kontrast (parlak frekanslar beyaz arka planda siyah metne dönüşür)
+                arr = np.array(cropped)
+                p75 = np.percentile(arr, 75)
+                binary_inv = np.where(arr > max(50, p75), 0, 255).astype(np.uint8)
+
+                ocr_prep_img = Image.fromarray(binary_inv)
+                if crop_h < 800:
+                    ocr_prep_img = ocr_prep_img.resize((crop_w * 2, crop_h * 2), Image.NEAREST)
+                ocr_prep_path = os.path.join(spectro_dir, "spectrogram_ocr_inverted.png")
+                ocr_prep_img.save(ocr_prep_path)
+
+            ctx.add_extracted_file(ocr_prep_path, source="Spektrogram OCR Önizleme", category="image")
+
+            # Hem blok metin (psm 6) hem dağınık metin (psm 11) dene
+            ocr_texts = []
+            for psm in ["6", "11"]:
+                ret, out, _ = run_command_with_timeout([tess_exe, ocr_prep_path, "stdout", "--psm", psm], timeout=8)
+                if ret == 0 and out.strip():
+                    ocr_texts.append(out.strip())
+
+            combined_ocr = "\n".join(ocr_texts)
+            if combined_ocr:
+                found_flags = ctx.search_flags_in_text("Spectrogram-OCR", combined_ocr)
+                if not found_flags:
+                    norm = re.sub(r'(?:FLAG|CTF|SECRET|PASS|KEY|SV|SiberVatan|hiCTF)[\|I1l\(\[]', lambda m: m.group(0)[:-1] + '{', combined_ocr, flags=re.I)
+                    norm = re.sub(r'[\)\]]', '}', norm)
+                    norm = re.sub(r'\{([^\}]+)\}', lambda m: '{' + re.sub(r'\s+', '', m.group(1)) + '}', norm)
+                    found_flags = ctx.search_flags_in_text("Spectrogram-OCR-Normalized", norm)
+
+                if found_flags:
+                    ctx.emit(self.name, f"🚩 Spektrogram Görselinden CTF Bayrağı Okundu: {found_flags[0]}", "success")
+                else:
+                    clean_words = [w for w in combined_ocr.split() if len(w) >= 4 and w.isalnum()]
+                    if clean_words:
+                        snippet = " ".join(clean_words[:8])
+                        ctx.emit(self.name, f"📝 Spektrogram OCR Metin Tespiti: {snippet}", "info")
+        except Exception:
+            pass

@@ -122,6 +122,8 @@ class AnalysisContext:
     events: List[AnalysisEvent] = field(default_factory=list)
     reports_generated: Dict[str, str] = field(default_factory=dict)
     stats: Dict[str, Any] = field(default_factory=dict)
+    gps_info: Optional[Dict[str, Any]] = None
+    timeline: List[Dict[str, Any]] = field(default_factory=list)
 
     # Event subscribers / callbacks: fn(event: AnalysisEvent)
     event_listeners: List[Callable[[AnalysisEvent], None]] = field(default_factory=list)

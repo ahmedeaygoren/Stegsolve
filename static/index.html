@@ -4,7 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Stegsolve Web Platform — Siber İstihbarat & Steganografi</title>
-  <link rel="stylesheet" href="/static/styles.css?v=2.1.0" />
+  <link rel="stylesheet" href="/static/styles.css?v=2.2.0" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 </head>
 <body>
 
@@ -183,6 +185,24 @@
 
         <!-- SEKME 1: ÖZET & İSTİHBARAT -->
         <div id="pane-overview" class="tab-pane active">
+
+          <!-- OSINT Coğrafi Konum Haritası (EXIF GPS) -->
+          <div id="gpsCard" class="card" style="display: none; border: 1px solid var(--accent-green);">
+            <div class="card-header">
+              <span class="card-title" style="color: var(--accent-green);">📍 OSINT Coğrafi Konum İstihbaratı (EXIF GPS Koordinatları)</span>
+              <span id="gpsCoordBadge" class="demo-badge" style="color: #fff; font-family: var(--font-mono);"></span>
+            </div>
+            <div id="leafletMap" style="height: 320px; border-radius: 8px; border: 1px solid var(--border-color); margin-bottom: 12px; z-index: 1;"></div>
+            <div id="gpsActionLinks" style="display: flex; gap: 10px; flex-wrap: wrap;"></div>
+          </div>
+
+          <!-- Adli Zaman Çizelgesi (Forensic Timeline) -->
+          <div id="timelineCard" class="card" style="display: none;">
+            <div class="card-header">
+              <span class="card-title">⏳ Adli Zaman Çizelgesi &amp; Manipülasyon Analizi (Forensic Timeline)</span>
+            </div>
+            <div id="timelineContainer" style="display: flex; flex-direction: column; gap: 10px; margin-top: 8px;"></div>
+          </div>
           
           <!-- Otomatik Bulunan QR Kodları -->
           <div id="qrCard" class="card" style="display: none; border: 1px solid var(--accent-cyan);">
@@ -426,6 +446,67 @@
                 <div id="combinerResultBox" style="display: none; text-align: center; margin-top: 10px;">
                   <div style="font-size: 12px; color: var(--accent-cyan); margin-bottom: 6px;" id="combinerResultTitle">Birleşim Sonucu:</div>
                   <img id="combinerResultImg" src="" style="max-width: 100%; max-height: 280px; border-radius: 6px; border: 1px solid var(--border-color); cursor: zoom-in;">
+                </div>
+              </div>
+            </div>
+
+            <!-- 3. WAV Audio LSB Extractor Lab -->
+            <div class="card">
+              <div class="card-header">
+                <span class="card-title">🎵 WAV Ses LSB Steganografi Laboratuvarı</span>
+              </div>
+              <div style="font-size: 13px; color: var(--text-muted); margin-bottom: 12px;">
+                PCM ses örneklerindeki kanal, bit ve sıralama seçimiyle gizli ses verilerini ayıklayın:
+              </div>
+
+              <div style="display: flex; flex-direction: column; gap: 10px;">
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                  <div>
+                    <label class="field-label">Ses Kanalı:</label>
+                    <select id="labAudioChannel" class="text-input">
+                      <option value="left">Sol Kanal (Left - Ch 0)</option>
+                      <option value="right">Sağ Kanal (Right - Ch 1)</option>
+                      <option value="interleaved">Tüm Kanallar (Interleaved)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="field-label">Örnek Biti:</label>
+                    <select id="labAudioBit" class="text-input">
+                      <option value="0">Bit 0 (LSB - En Yaygın)</option>
+                      <option value="1">Bit 1 (2. Seviye LSB)</option>
+                      <option value="2">Bit 2</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                  <div>
+                    <label class="field-label">Bit Sıralaması:</label>
+                    <select id="labAudioBitOrder" class="text-input">
+                      <option value="msb_first">MSB First (Klasik)</option>
+                      <option value="lsb_first">LSB First</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="field-label">Atlama Adımı (Step):</label>
+                    <select id="labAudioStep" class="text-input">
+                      <option value="1">1 (Tüm Örnekler)</option>
+                      <option value="2">2 (2 Örnekte 1)</option>
+                      <option value="4">4 (4 Örnekte 1)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <button onclick="runLabAudioLsbExtract()" class="btn-primary" style="margin-top: 6px;">
+                  ⚡ SES LSB VERİSİNİ ÇIKART &amp; ÖNİZLE
+                </button>
+
+                <div id="labAudioResultBox" style="display: none; margin-top: 10px;">
+                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                    <span style="font-size: 12px; color: var(--accent-green); font-weight: 600;" id="labAudioBytesCount">0 Bayt Çıkarıldı</span>
+                    <button id="btnLabAudioDownload" class="btn-secondary" style="font-size: 11px; padding: 2px 8px;">⬇️ .bin İndir</button>
+                  </div>
+                  <pre id="labAudioAsciiPreview" class="code-box" style="max-height: 120px; font-size: 11px;"></pre>
                 </div>
               </div>
             </div>
