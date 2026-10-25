@@ -636,9 +636,12 @@ function renderExtractedFiles(files) {
       const isImg = f.is_image || f.category === "image" || /\.(png|jpe?g|bmp|webp)$/i.test(fn);
 
       const imgPreview = isImg
-        ? `<div style="margin-top:10px;text-align:center;background:#000;padding:12px;border-radius:8px;border:1px solid var(--border-color);">
-            <img src="${escapeHtml(fileUrl)}" onclick="openModalBySrc('${escapeHtml(fileUrl)}')" style="max-width:100%;max-height:260px;cursor:zoom-in;border-radius:4px;" />
-            <div style="font-size:11px;color:var(--accent-green);margin-top:6px;">🖼️ Çıkarılan Görsel Önizlemesi (Büyütmek için tıklayın)</div>
+        ? `<div style="margin-top:10px;text-align:center;background:#000;padding:12px;border-radius:8px;border:1px solid var(--border-color);overflow-x:auto;">
+            <img src="${escapeHtml(fileUrl)}" onclick="openModalBySrc('${escapeHtml(fileUrl)}')" style="max-width:100%;max-height:320px;cursor:zoom-in;border-radius:4px;display:inline-block;" title="Tam boyutta incelemek ve yakınlaştırmak için tıklayın" />
+            <div style="font-size:11px;color:var(--accent-green);margin-top:8px;display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;">
+              <span>🖼️ Çıkarılan Görsel Önizlemesi</span>
+              <button class="btn-secondary" style="font-size:11px;padding:2px 10px;border-color:var(--accent-cyan);color:var(--accent-cyan);" onclick="openModalBySrc('${escapeHtml(fileUrl)}')">🔍 Tam Ekranda Büyüt / Yakınlaştır</button>
+            </div>
           </div>`
         : "";
 

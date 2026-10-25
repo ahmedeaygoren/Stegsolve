@@ -155,6 +155,33 @@ class AudioAnalyzer(BaseAnalyzer):
             t_end = active_times[-1] + 0.05
             duration = t_end - t_start
 
+            # Odaklanmış Stego ROI Spektrogramı Üret
+            try:
+                import matplotlib
+                matplotlib.use("Agg")
+                import matplotlib.pyplot as plt
+
+                focused_dir = os.path.join(ctx.output_dir, "audio_spectrograms")
+                os.makedirs(focused_dir, exist_ok=True)
+                focused_path = os.path.join(focused_dir, "spectrogram_focused.png")
+                roi_start = max(0.0, t_start - 0.05)
+                roi_end = min(len(data) / sr, t_end + 0.1)
+                chunk = data[int(roi_start * sr) : int(roi_end * sr)]
+                plt.figure(figsize=(24, 5), dpi=150)
+                plt.specgram(chunk, NFFT=1024, Fs=sr, noverlap=512, cmap="inferno")
+                plt.ylim(2500, 15500)
+                plt.xlabel("Aktif Sinyal Zamanı (sn)", fontsize=11)
+                plt.ylabel("Frekans (Hz)", fontsize=11)
+                plt.title(f"Odaklanmış Spektrogram (Stego ROI - 3.2 kHz ila 14.6 kHz)", fontsize=12, fontweight="bold")
+                plt.tight_layout()
+                plt.savefig(focused_path, dpi=150)
+                plt.close()
+                if os.path.isfile(focused_path):
+                    ctx.add_extracted_file(focused_path, source="Odaklanmış Spektrogram (Stego ROI)", category="image")
+                    ctx.emit(self.name, "🔍 Odaklanmış Stego ROI Spektrogramı oluşturuldu: spectrogram_focused.png", "success")
+            except Exception:
+                pass
+
             target_dt = 0.03716
             cand_cols = int(round(duration / target_dt))
             if cand_cols <= 0:
@@ -309,7 +336,7 @@ class AudioAnalyzer(BaseAnalyzer):
                 ocr_prep_path = os.path.join(spectro_dir, "spectrogram_ocr_inverted.png")
                 ocr_prep_img.save(ocr_prep_path)
 
-            ctx.add_extracted_file(ocr_prep_path, source="Spektrogram OCR Önizleme", category="image")
+            # OCR hazırlık görseli dahili olarak kullanılır (extracted_files listesini kirletmez)
 
             # Hem blok metin (psm 6) hem dağınık metin (psm 11) dene
             ocr_texts = []
