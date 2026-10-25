@@ -324,34 +324,62 @@ class StegoAnalyzer:
                 is_anomaly = True
                 reason += f" Exif genişliği ({exif_w}px), SOF başlığından ({cur_w}px) daha büyük!"
 
-            # 2. Extraneous Bytes Durumunda Otomatik Boyut Onarımı (Exif silinmiş olsa bile)
+            # 2. DCT Scan Verisi & Extraneous Bytes Taraması (Exif silinmiş olsa dahi kesin tespit)
             if not is_anomaly:
-                steghide_rep = os.path.join(self.output_dir, "steghide_report.txt")
-                has_extraneous = False
-                if os.path.exists(steghide_rep):
+                djpeg_bin = self._find_executable('djpeg')
+                if djpeg_bin:
                     try:
-                        with open(steghide_rep, "r", encoding="utf-8", errors="ignore") as rf:
-                            if "extraneous bytes before marker" in rf.read():
-                                has_extraneous = True
-                    except Exception:
-                        pass
-                
-                if has_extraneous:
-                    djpeg_bin = self._find_executable('djpeg')
-                    for add_h in [16, 32, 36, 48, 64, 96, 128, int(cur_h * 0.1), int(cur_h * 0.2)]:
-                        test_h = cur_h + add_h
-                        test_data = bytearray(data)
-                        test_data[sof_pos + 5 : sof_pos + 7] = struct.pack(">H", test_h)
-                        if djpeg_bin:
-                            try:
-                                chk = subprocess.run([djpeg_bin, '-v'], input=bytes(test_data), capture_output=True)
-                                if b"extraneous bytes" not in chk.stderr:
-                                    target_h = test_h
-                                    is_anomaly = True
-                                    reason = f"Extraneous bytes uyarısını sıfırlayan gerçek yükseklik bulundu (+{add_h}px -> {test_h}px)"
+                        # Orijinal dosyayı djpeg ile kontrol et
+                        chk = subprocess.run([djpeg_bin, '-v'], input=bytes(data), capture_output=True)
+                        err_out = chk.stderr.decode('latin1', errors='ignore')
+                        m_ext = re.search(r'(\d+)\s+extraneous bytes before marker (0x[0-9a-fA-F]+)', err_out)
+                        if m_ext:
+                            ext_count = int(m_ext.group(1))
+                            marker_id = m_ext.group(2)
+                            print(f"[!] JPEG Analizi: Başlıkta belirtilenden fazla sıkıştırılmış tarama verisi tespit edildi!")
+                            print(f"    ({ext_count} extraneous bytes before marker {marker_id} - SOF yükseklik kırpması şüphesi)")
+                            
+                            def evaluate_height(test_h: int):
+                                t_data = bytearray(data)
+                                t_data[sof_pos + 5 : sof_pos + 7] = struct.pack(">H", test_h)
+                                r = subprocess.run([djpeg_bin, '-v'], input=bytes(t_data), capture_output=True)
+                                e = r.stderr.decode('latin1', errors='ignore')
+                                me = re.search(r'(\d+)\s+extraneous bytes before marker', e)
+                                eb = int(me.group(1)) if me else 0
+                                prem = 'premature end of data segment' in e
+                                return eb, prem
+
+                            # İkili arama (Binary Search) ile MCU sınırında gerçek yüksekliği tespit et
+                            low = cur_h
+                            high = max(cur_h * 2, cur_h + 1000)
+                            while high < 30000:
+                                _, p = evaluate_height(high)
+                                if p:
                                     break
-                            except Exception:
-                                pass
+                                high *= 2
+
+                            best_h = cur_h
+                            while low <= high:
+                                mid = ((low + high) // 2 // 8) * 8
+                                eb, prem = evaluate_height(mid)
+                                if prem:
+                                    high = mid - 8
+                                else:
+                                    best_h = mid
+                                    if eb == 0:
+                                        _, next_prem = evaluate_height(mid + 8)
+                                        if next_prem:
+                                            break
+                                        low = mid + 8
+                                    else:
+                                        low = mid + 8
+
+                            if best_h > cur_h:
+                                target_h = best_h
+                                is_anomaly = True
+                                reason = f"JPEG tarama verisi (DCT scan) analizi ile kırpılmış alt bölüm bulundu (+{best_h - cur_h}px -> {best_h}px)"
+                    except Exception as e:
+                        print(f"[-] djpeg ile yükseklik arama hatası: {e}")
 
             if is_anomaly and (target_h != cur_h or target_w != cur_w):
                 print(f"\n[!!!] DİKKAT: JPEG BOYUT MANİPÜLASYONU TESPİT EDİLDİ!")
@@ -381,11 +409,36 @@ class StegoAnalyzer:
                 try:
                     tesseract_bin = self._find_executable('tesseract')
                     if tesseract_bin:
+                        # 1. Tüm kurtarılan görsel üzerinde OCR
                         ocr_res = subprocess.run([tesseract_bin, fixed_path, 'stdout', '--psm', '6'],
                                                  capture_output=True, text=True, errors="ignore")
                         if ocr_res.stdout:
                             self._search_flags_in_text("Kurtarılan Görsel (OCR)", ocr_res.stdout)
-                except Exception:
+
+                        # 2. Özellikle yeni açığa çıkan alt bölgeyi (revealed strip) kırparak derinlikli OCR yap!
+                        if target_h > cur_h:
+                            fixed_cv = cv2.imread(fixed_path)
+                            if fixed_cv is not None:
+                                revealed_strip = fixed_cv[cur_h : target_h, 0 : target_w]
+                                if revealed_strip.size > 0:
+                                    strip_path = os.path.join(self.output_dir, "revealed_hidden_bottom.png")
+                                    cv2.imwrite(strip_path, revealed_strip)
+                                    ocr_strip = subprocess.run([tesseract_bin, strip_path, 'stdout', '--psm', '6'],
+                                                               capture_output=True, text=True, errors="ignore")
+                                    if ocr_strip.stdout:
+                                        print(f"[!] Açığa çıkan alt bölgede OCR metni: {ocr_strip.stdout.strip()}")
+                                        self._search_flags_in_text("Kurtarılan Alt Bölge OCR", ocr_strip.stdout)
+
+                                    # Kontrast artırma ve thresholding ile ikinci bir deneme (arka plan karmaşıksa)
+                                    gray_strip = cv2.cvtColor(revealed_strip, cv2.COLOR_BGR2GRAY)
+                                    _, thresh_strip = cv2.threshold(gray_strip, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+                                    thresh_path = os.path.join(self.output_dir, "revealed_hidden_bottom_thresh.png")
+                                    cv2.imwrite(thresh_path, thresh_strip)
+                                    ocr_thresh = subprocess.run([tesseract_bin, thresh_path, 'stdout', '--psm', '6'],
+                                                                capture_output=True, text=True, errors="ignore")
+                                    if ocr_thresh.stdout:
+                                        self._search_flags_in_text("Kurtarılan Alt Bölge OCR (Otsu)", ocr_thresh.stdout)
+                except Exception as e:
                     pass
             else:
                 print(f"[+] JPEG boyut doğrulaması tamamlandı ({cur_w}x{cur_h}).")
@@ -1203,6 +1256,7 @@ class StegoAnalyzer:
                 print(f"[-] Wordlist okuma hatası: {e}")
 
         extracted_any = False
+        warned_extraneous = False
         print(f"[*] Steghide için toplam {len(passwords_to_try)} adet aday parola deneniyor...")
         for p in passwords_to_try:
             pass_label = "BOŞ (\"\")" if p == "" else f"'{p}'"
@@ -1210,11 +1264,12 @@ class StegoAnalyzer:
                 extract_cmd = [steghide_bin, 'extract', '-sf', abs_file_path, '-p', p, '-f']
                 ext_res = subprocess.run(extract_cmd, cwd=extract_dir, capture_output=True, text=True, errors="replace")
 
-                # Extraneous bytes uyarısı varsa anında tespit et
-                if "extraneous bytes before marker" in ext_res.stderr:
+                # Extraneous bytes uyarısı varsa anında tespit et (yalnızca bir kez yazdır)
+                if not warned_extraneous and "extraneous bytes before marker" in ext_res.stderr:
                     m = re.search(r'(\d+)\s+extraneous bytes before marker\s+(0x[0-9a-fA-F]+)', ext_res.stderr)
                     if m:
                         print(f"\n[!] Steghide uyarısı: {m.group(1)} extraneous bytes before marker {m.group(2)}!")
+                        warned_extraneous = True
 
                 if ext_res.returncode == 0 or "wrote extracted data to" in ext_res.stdout.lower() or "wrote extracted data to" in ext_res.stderr.lower():
                     print(f"\n[!!!] STEGHIDE BAŞARILI! Gömülü veri başarıyla çıkartıldı! (Kullanılan Parola: {pass_label})")
@@ -1583,6 +1638,9 @@ class StegoAnalyzer:
             gallery_images.append({'title': 'Bit Düzlemleri Izgarası (Grid)', 'src': grid_img})
         if fixed_img:
             gallery_images.append({'title': f'Düzeltilmiş Görsel ({fixed_img[1]})', 'src': fixed_img[0]})
+        cand_strip = os.path.join(self.output_dir, "revealed_hidden_bottom.png")
+        if os.path.exists(cand_strip):
+            gallery_images.append({'title': 'Açığa Çıkarılan Gizli Alt Şerit (Flag Bölgesi)', 'src': 'revealed_hidden_bottom.png'})
         if spec_img:
             gallery_images.append({'title': 'Frekans Spektrogramı (Spectrogram)', 'src': spec_img})
         for meta in self.extracted_files_meta:

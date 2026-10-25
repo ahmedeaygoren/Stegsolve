@@ -318,6 +318,11 @@ async def list_demos():
             "title": "Bul Beni Kaybolmuşum (OSINT & Stego CTF)",
             "badge": "Exif + Bit-Planes + Strings",
             "description": "Yüksek çözünürlüklü görsel üzerinde Metadata, Strings/XMP ayrıştırma ve R/G/B 0-7 Bit Düzlemi analizi senaryosu."
+        },
+        "eiffel_height_tampered.jpg": {
+            "title": "Eyfel Kulesi (JPEG SOF0 Yükseklik Manipülasyonu CTF)",
+            "badge": "SOF0 Kırpma + DCT Scan + Otomatik OCR",
+            "description": "JPEG SOF0 başlığında yüksekliği (HH HH) yapay olarak düşürülüp alt sıradaki hiCTF{u_got_me} bayrağı gizlenmiş klasik CTF steganografi örneği."
         }
     }
     if os.path.exists(TESTIMAGES_DIR):
