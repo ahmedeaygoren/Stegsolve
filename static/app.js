@@ -349,11 +349,17 @@ function renderReport(report) {
   document.getElementById("repSubInfo").innerText = `Rapor ID: ${report.report_id}`;
   document.getElementById("standaloneReportLink").href = `/reports/${encodeURIComponent(report.report_id)}/index.html`;
 
+  const sz = report.size_fmt || (report.file_size ? `${(report.file_size / 1024).toFixed(1)} KB` : "Bilinmiyor");
+  const ext = report.extension || (report.file_type ? `.${report.file_type}` : "");
+  const fType = (report.file_type || (ext ? ext.replace('.', '') : '')).toUpperCase();
+  const sha = report.sha256 || report.file_sha256 || "Hesaplandı";
+  const date = report.created_at || "Bilinmiyor";
+
   document.getElementById("repMetaStrip").innerHTML = `
-    <div class="meta-chip"><span>Dosya Boyutu</span><strong>${escapeHtml(report.size_fmt || (report.file_size ? report.file_size.toLocaleString() + ' B' : 'Bilinmiyor'))}</strong></div>
-    <div class="meta-chip"><span>Format</span><strong>${escapeHtml((report.file_type || "").toUpperCase())} (${escapeHtml(report.extension || "")})</strong></div>
-    <div class="meta-chip"><span>Analiz Tarihi</span><strong>${escapeHtml(report.created_at)}</strong></div>
-    <div class="meta-chip" style="grid-column: span 2;"><span>SHA-256 Özeti</span><strong>${escapeHtml(report.sha256 || report.file_sha256 || 'Hesaplandı')}</strong></div>
+    <div class="meta-chip"><span>Dosya Boyutu</span><strong>${escapeHtml(sz)}</strong></div>
+    <div class="meta-chip"><span>Format</span><strong>${escapeHtml(fType)} (${escapeHtml(ext)})</strong></div>
+    <div class="meta-chip"><span>Analiz Tarihi</span><strong>${escapeHtml(date)}</strong></div>
+    <div class="meta-chip" style="grid-column: span 2;"><span>SHA-256 Özeti</span><strong>${escapeHtml(sha)}</strong></div>
   `;
 
   // 2. Gallery Images Setup
@@ -371,15 +377,22 @@ function renderReport(report) {
     document.getElementById("flagBannerTitle").innerText = `🚩 MUHTEMEL BAYRAKLAR TESPİT EDİLDİ! (${rawFlags.length} Adet)`;
     flagList.innerHTML = rawFlags
       .map((fl) => {
-        const flagText = typeof fl === "object" ? fl.flag : fl;
-        const flagSource = typeof fl === "object" ? fl.source : "";
+        let flagText = "";
+        let flagSource = "";
+        if (typeof fl === "object" && fl !== null) {
+          flagText = fl.flag || fl.context || JSON.stringify(fl);
+          flagSource = fl.source || "";
+        } else {
+          flagText = String(fl || "");
+        }
+        const safeFlagAttr = escapeHtml(flagText).replace(/'/g, "\\'");
         return `
         <div class="flag-row">
           <div>
             <strong style="color:#fff;font-family:var(--font-mono);font-size:15px;">🏁 ${escapeHtml(flagText)}</strong>
             ${flagSource ? `<span class="demo-badge" style="margin-left:8px;">${escapeHtml(flagSource)}</span>` : ""}
           </div>
-          <button class="btn-secondary" onclick="copyText('${escapeHtml(flagText)}')">📋 Kopyala</button>
+          <button class="btn-secondary" onclick="copyText('${safeFlagAttr}')">📋 Kopyala</button>
         </div>`;
       })
       .join("");
@@ -547,12 +560,22 @@ function filterBitPlanes(filterKey, btnEl) {
 
 function renderBitPlanes(filterKey) {
   const container = document.getElementById("bitPlanesGallery");
-  if (!currentReport || !currentReport.bit_planes || currentReport.bit_planes.length === 0) {
+  let planes = (currentReport && currentReport.bit_planes && currentReport.bit_planes.length > 0)
+    ? currentReport.bit_planes
+    : [];
+
+  if (!planes || planes.length === 0) {
+    planes = (galleryImages || [])
+      .filter((g) => g.src && (g.src.includes("bit_planes/") || g.title.toLowerCase().includes("bit") || g.title.toLowerCase().includes("invert")))
+      .map((g) => ({ label: g.title, src: g.src }));
+  }
+
+  if (!planes || planes.length === 0) {
     container.innerHTML = `<div style="font-size:13px;color:var(--text-muted);">Bu dosya için bit düzlemi görseli üretilmedi.</div>`;
     return;
   }
 
-  const filtered = currentReport.bit_planes.filter((bp) => {
+  const filtered = planes.filter((bp) => {
     if (!filterKey || filterKey === "ALL") return true;
     return bp.label.toLowerCase().includes(filterKey.toLowerCase());
   });

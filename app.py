@@ -121,62 +121,114 @@ def _scan_magic_landmarks(data: bytes) -> List[Dict[str, Any]]:
 
 
 def _load_or_build_report_summary(report_dir: str) -> Dict[str, Any]:
-    """report_summary.json veya report_data.json varsa okur, yoksa geriye dönük oluşturur."""
+    """Tüm rapor klasörünü inceler ve frontend'in ihtiyaç duyduğu tüm alanları eksiksiz üretir."""
     report_id = os.path.basename(report_dir)
+    data: Dict[str, Any] = {}
 
-    # 1. report_summary.json veya report_data.json varsa oku
+    # 1. report_summary.json veya report_data.json varsa temel veriyi oku
     for cand in ["report_summary.json", "report_data.json"]:
         json_path = os.path.join(report_dir, cand)
         if os.path.exists(json_path):
             try:
                 with open(json_path, "r", encoding="utf-8") as f:
                     data = json.load(f)
-                    data["report_id"] = report_id
-                    # Ensure backward compatibility keys
-                    if "gallery_images" not in data:
-                        gallery = []
-                        if os.path.isfile(os.path.join(report_dir, "bit_planes_overview.png")):
-                            gallery.append({"title": "Bit Düzlemleri Izgarası (Grid)", "src": "bit_planes_overview.png"})
-                        if os.path.isfile(os.path.join(report_dir, "stego_heatmap.png")):
-                            gallery.append({"title": "LSB Entropi Isı Haritası (Heatmap)", "src": "stego_heatmap.png"})
-                        bp_dir = os.path.join(report_dir, "bit_planes")
-                        if os.path.exists(bp_dir):
-                            for bp_file in sorted(os.listdir(bp_dir)):
-                                if bp_file.endswith(".png"):
-                                    gallery.append({"title": bp_file.replace(".png", "").replace("_", " "), "src": f"bit_planes/{bp_file}"})
-                        data["gallery_images"] = gallery
-                    return data
+                    break
             except Exception:
                 pass
 
-    # 2. Eski rapor klasörleri için geriye dönük otomatik özet oluşturma
     base_match = re.match(r'^(.+)_\d{8}_\d{6}_reports$', report_id)
     base_name = base_match.group(1) if base_match else report_id.replace("_reports", "")
 
-    flag_pattern = re.compile(r'[a-zA-Z0-9_]{3,30}{[a-zA-Z0-9_!@#$%^&*()-=+\\]{4,}}')
-    raw_flags_text = ""
-    flags = []
-    flags_file = os.path.join(report_dir, "FOUND_FLAGS.txt")
-    if os.path.exists(flags_file):
-        with open(flags_file, "r", encoding="utf-8", errors="ignore") as ff:
-            raw_flags_text = ff.read().replace('\x00', '')
-            for fl in flag_pattern.findall(raw_flags_text):
-                if fl not in flags:
-                    flags.append(fl)
+    # 2. Dosya adı, yolu ve boyutları
+    file_name = data.get("file_name") or f"{base_name}.jpg"
+    data["report_id"] = report_id
+    data["file_name"] = file_name
 
+    file_path = data.get("file_path") or ""
+    if not file_path or not os.path.isfile(file_path):
+        cand_test = os.path.join(TESTIMAGES_DIR, file_name)
+        if os.path.isfile(cand_test):
+            file_path = cand_test
+    data["file_path"] = file_path
+
+    sz = data.get("file_size") or (os.path.getsize(file_path) if file_path and os.path.isfile(file_path) else 0)
+    data["file_size"] = sz
+    data["size_bytes"] = sz
+    data["size_fmt"] = f"{sz / (1024*1024):.2f} MB ({sz:,} B)" if sz > 1024*1024 else (f"{sz / 1024:.1f} KB ({sz:,} B)" if sz > 0 else "Bilinmiyor")
+
+    ext = os.path.splitext(file_name)[1].lower() if file_name else ".jpg"
+    data["extension"] = ext
+    data["file_type"] = data.get("file_type") or ext.replace(".", "")
+
+    sha = data.get("file_sha256") or data.get("sha256") or "Hesaplandı"
+    data["sha256"] = sha
+    data["file_sha256"] = sha
+
+    if not data.get("created_at"):
+        data["created_at"] = datetime.datetime.fromtimestamp(os.path.getmtime(report_dir)).strftime("%Y-%m-%d %H:%M:%S")
+
+    # 3. Bit Düzlemleri (bit_planes/ klasörü)
     bit_planes_dir = os.path.join(report_dir, "bit_planes")
-    grid_img = None
     bit_planes = []
     if os.path.exists(bit_planes_dir):
         for f in sorted(os.listdir(bit_planes_dir)):
             if f.endswith(".png"):
-                rel = f"bit_planes/{f}"
-                if "BitPlanes_Grid" in f:
-                    grid_img = rel
-                else:
-                    lbl = f.replace(f"{base_name}_", "").replace(".png", "").replace("_", " ")
-                    bit_planes.append({"label": lbl, "src": rel})
+                lbl = f.replace(f"{base_name}_", "").replace(".png", "").replace("_", " ")
+                bit_planes.append({"label": lbl, "src": f"bit_planes/{f}"})
+    data["bit_planes"] = bit_planes
 
+    # 4. Izgara Görseli (bit_planes_overview.png)
+    grid_img = None
+    if os.path.isfile(os.path.join(report_dir, "bit_planes_overview.png")):
+        grid_img = "bit_planes_overview.png"
+    data["grid_img"] = grid_img
+
+    # 5. Onarılmış Görsel (fixed_img)
+    fixed_img = None
+    extracted_dir = os.path.join(report_dir, "extracted_files")
+    if os.path.exists(extracted_dir):
+        for fn_fix in os.listdir(extracted_dir):
+            if fn_fix.startswith("repaired_height_") or fn_fix.startswith("repaired_ihdr_"):
+                fixed_img = {
+                    "src": f"extracted_files/{fn_fix}",
+                    "reason": "Boyut manipülasyonu tespit edildi ve otomatik onarıldı."
+                }
+                break
+    data["fixed_img"] = fixed_img
+
+    # 6. Galeri Listesi (Modal ve Zoom Gezgini İçin)
+    gallery_images = []
+    if grid_img:
+        gallery_images.append({"title": "Bit Düzlemleri Izgarası (Grid)", "src": grid_img})
+    if os.path.isfile(os.path.join(report_dir, "stego_heatmap.png")):
+        gallery_images.append({"title": "LSB Entropi Isı Haritası (Heatmap)", "src": "stego_heatmap.png"})
+    for bp in bit_planes:
+        gallery_images.append({"title": bp["label"], "src": bp["src"]})
+    data["gallery_images"] = gallery_images
+
+    # 7. FOUND_FLAGS.txt & Flags Listesi
+    flags_file = os.path.join(report_dir, "FOUND_FLAGS.txt")
+    raw_flags_text = ""
+    if os.path.exists(flags_file):
+        with open(flags_file, "r", encoding="utf-8", errors="ignore") as ff:
+            raw_flags_text = ff.read().replace('\x00', '')
+    data["raw_flags_text"] = raw_flags_text
+
+    # Bayraklar listesini normalize et
+    raw_flags = data.get("flags", [])
+    clean_flags = []
+    for fl in raw_flags:
+        if isinstance(fl, dict):
+            clean_flags.append(fl)
+        elif isinstance(fl, str):
+            clean_flags.append({"flag": fl, "source": "Tespit", "context": fl})
+    if not clean_flags and raw_flags_text:
+        flag_pattern = re.compile(r'(?:FLAG|CTF|SECRET|PASS|KEY|SV|SiberVatan|hiCTF)\{[A-Za-z0-9_\-\+\=\!\?\.@#\$%^&*~]{3,100}\}', re.IGNORECASE)
+        for fl_m in flag_pattern.findall(raw_flags_text):
+            clean_flags.append({"flag": fl_m, "source": "FOUND_FLAGS.txt", "context": fl_m})
+    data["flags"] = clean_flags
+
+    # 8. Exif Metadata
     exif_entries = []
     exif_path = os.path.join(report_dir, "exif_report.txt")
     if os.path.exists(exif_path):
@@ -186,7 +238,9 @@ def _load_or_build_report_summary(report_dir: str) -> Dict[str, Any]:
                     k, v = line.split(":", 1)
                     if k.strip():
                         exif_entries.append({"key": k.strip(), "value": v.strip()})
+    data["exif_entries"] = exif_entries
 
+    # 9. Binwalk İmzaları
     binwalk_signatures = []
     bw_path = os.path.join(report_dir, "binwalk_report.txt")
     if os.path.exists(bw_path):
@@ -199,31 +253,46 @@ def _load_or_build_report_summary(report_dir: str) -> Dict[str, Any]:
                         "hex": m.group(2),
                         "description": m.group(3).strip()
                     })
+    data["binwalk_signatures"] = binwalk_signatures
 
-    extracted_files = []
-    for sdir in ["steghide_extracted", "zsteg_extracted", "extracted", "decoded_files", "extracted_files"]:
-        full_sdir = os.path.join(report_dir, sdir)
-        if os.path.exists(full_sdir):
-            for root, _, files in os.walk(full_sdir):
-                for fn in files:
-                    fp = os.path.join(root, fn)
-                    rel = os.path.relpath(fp, report_dir).replace('\\', '/')
-                    ext_low = os.path.splitext(fn)[1].lower()
-                    extracted_files.append({
-                        "filename": fn,
-                        "name": fn,
-                        "relpath": rel,
-                        "path": rel,
-                        "size": os.path.getsize(fp),
-                        "size_bytes": os.path.getsize(fp),
-                        "source": sdir,
-                        "is_image": ext_low in ['.png', '.jpg', '.jpeg', '.bmp', '.gif', '.webp'],
-                        "is_text": ext_low in ['.txt', '.xml', '.json', '.md', '.csv'],
-                        "content": None,
-                        "preview": None,
-                        "decoded_info": None
-                    })
+    # 10. Çıkarılan Dosyalar
+    extracted_files = data.get("extracted_files", [])
+    if not extracted_files:
+        for sdir in ["extracted_files", "extracted_binwalk", "extracted_steghide", "steghide_extracted", "zsteg_extracted", "decoded_files"]:
+            full_sdir = os.path.join(report_dir, sdir)
+            if os.path.exists(full_sdir):
+                for root, _, files in os.walk(full_sdir):
+                    for fn in files:
+                        fp = os.path.join(root, fn)
+                        rel = os.path.relpath(fp, report_dir).replace('\\', '/')
+                        ext_low = os.path.splitext(fn)[1].lower()
+                        extracted_files.append({
+                            "filename": fn,
+                            "name": fn,
+                            "relpath": rel,
+                            "path": rel,
+                            "size": os.path.getsize(fp),
+                            "size_bytes": os.path.getsize(fp),
+                            "source": sdir,
+                            "category": "image" if ext_low in ['.png', '.jpg', '.jpeg', '.bmp', '.webp'] else "file",
+                            "is_image": ext_low in ['.png', '.jpg', '.jpeg', '.bmp', '.webp']
+                        })
+    else:
+        for ef in extracted_files:
+            rel = ef.get("path") or ef.get("relpath") or ef.get("name") or ""
+            fn = ef.get("name") or ef.get("filename") or os.path.basename(rel)
+            ef["relpath"] = rel
+            ef["path"] = rel
+            ef["filename"] = fn
+            ef["name"] = fn
+            sz = ef.get("size_bytes") or ef.get("size") or 0
+            ef["size"] = sz
+            ef["size_bytes"] = sz
+            ext_low = os.path.splitext(fn)[1].lower()
+            ef["is_image"] = ext_low in ['.png', '.jpg', '.jpeg', '.bmp', '.webp']
+    data["extracted_files"] = extracted_files
 
+    # 11. Mevcut Araç Raporları
     report_files = [
         ("cyberchef_report.txt", "🧠 Decode Sihirbazı"),
         ("zsteg_report.txt", "🔍 zsteg Analizi"),
@@ -238,44 +307,13 @@ def _load_or_build_report_summary(report_dir: str) -> Dict[str, Any]:
     for rf, title in report_files:
         if os.path.exists(os.path.join(report_dir, rf)):
             available_reports.append({"filename": rf, "title": title})
+    data["reports"] = available_reports
 
-    gallery_images = []
-    if os.path.isfile(os.path.join(report_dir, "bit_planes_overview.png")):
-        gallery_images.append({"title": "Bit Düzlemleri Izgarası (Grid)", "src": "bit_planes_overview.png"})
-    elif grid_img:
-        gallery_images.append({"title": "Bit Düzlemleri Izgarası (Grid)", "src": grid_img})
+    data.setdefault("decoded_findings", [])
+    data.setdefault("qr_findings", [])
+    data.setdefault("strings_findings", {})
 
-    if os.path.isfile(os.path.join(report_dir, "stego_heatmap.png")):
-        gallery_images.append({"title": "LSB Entropi Isı Haritası (Heatmap)", "src": "stego_heatmap.png"})
-
-    for bp in bit_planes:
-        gallery_images.append({"title": bp["label"], "src": bp["src"]})
-
-    cand_test = os.path.join(TESTIMAGES_DIR, f"{base_name}.jpg")
-    file_path = cand_test if os.path.exists(cand_test) else ""
-
-    return {
-        "report_id": report_id,
-        "file_name": os.path.basename(file_path) if file_path else base_name,
-        "file_path": file_path,
-        "size_fmt": "Mevcut Rapor",
-        "size_bytes": os.path.getsize(file_path) if file_path and os.path.exists(file_path) else 0,
-        "file_type": "image",
-        "extension": ".jpg",
-        "sha256": "Mevcut Rapor Klasöründen Yüklendi",
-        "created_at": datetime.datetime.fromtimestamp(os.path.getmtime(report_dir)).strftime("%Y-%m-%d %H:%M:%S"),
-        "flags": flags,
-        "raw_flags_text": raw_flags_text,
-        "decoded_findings": [],
-        "extracted_files": extracted_files,
-        "binwalk_signatures": binwalk_signatures,
-        "exif_entries": exif_entries,
-        "strings_findings": {},
-        "grid_img": grid_img,
-        "bit_planes": bit_planes,
-        "gallery_images": gallery_images,
-        "reports": available_reports
-    }
+    return data
 
 
 def _execute_analysis(
