@@ -2,6 +2,7 @@
 
 import os
 import io
+import json
 import pytest
 from fastapi.testclient import TestClient
 from app import app
@@ -49,10 +50,26 @@ def test_lab_custom_extract():
     assert len(raw_res.content) > 0
 
 
-def test_analyze_task_start():
+def test_analyze_task_start_and_stream():
     res = client.post("/api/analyze-task", data={"demo_filename": "scrooge_stepped_lsb.png"})
     assert res.status_code == 200
-    assert "task_id" in res.json()
+    task_id = res.json()["task_id"]
+
+    events = []
+    with client.stream("GET", f"/api/stream/{task_id}") as stream:
+        for line in stream.iter_lines():
+            if line.startswith("data: "):
+                data = json.loads(line[6:])
+                events.append(data)
+                if data.get("stage") in ("complete", "error"):
+                    break
+
+    assert len(events) > 0
+    final_ev = events[-1]
+    assert final_ev.get("stage") == "complete"
+    assert "summary" in final_ev
+    assert final_ev["summary"]["file_name"] == "scrooge_stepped_lsb.png"
+    assert "report_id" in final_ev["summary"]
 
 
 def test_lab_combiner():

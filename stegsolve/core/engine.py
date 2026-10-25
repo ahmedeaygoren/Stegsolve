@@ -129,10 +129,10 @@ class StegoEngine:
         summary = ReportBuilder.generate_all(ctx)
 
         ctx.emit(
-            stage="complete",
-            message=f"✅ Analiz Başarıyla Tamamlandı! Bulunan Bayraklar: {len(ctx.flags)}, Çıkarılan Dosyalar: {len(ctx.extracted_files)}",
+            stage="engine_done",
+            message=f"✅ Motor Analizi Tamamlandı! Bulunan Bayraklar: {len(ctx.flags)}, Çıkarılan Dosyalar: {len(ctx.extracted_files)}",
             level="success",
-            progress=100
+            progress=98
         )
 
         return summary

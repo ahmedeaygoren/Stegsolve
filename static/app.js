@@ -226,7 +226,15 @@ async function executeAnalysisWithSSE(formData, fallbackUrl) {
         if (data.stage === "complete") {
           evtSource.close();
           setLoading(false);
-          renderReport(data.summary);
+          const rep = data.summary || data.report;
+          if (rep && (rep.file_name || rep.report_id)) {
+            renderReport(rep);
+          } else if (data.report_id || (rep && rep.report_id)) {
+            const rId = data.report_id || rep.report_id;
+            openReportById(rId);
+          } else {
+            console.warn("SSE complete received without report summary, reloading history...");
+          }
           loadHistory();
         } else if (data.stage === "error") {
           evtSource.close();
@@ -339,15 +347,27 @@ function downloadWriteupMarkdown() {
 }
 
 function renderReport(report) {
+  if (!report || typeof report !== "object") {
+    console.error("renderReport geçerli bir rapor nesnesi olmadan çağrıldı:", report);
+    return;
+  }
   currentReport = report;
-  document.getElementById("welcomeHero").style.display = "none";
+  const welcomeHero = document.getElementById("welcomeHero");
+  if (welcomeHero) welcomeHero.style.display = "none";
   const container = document.getElementById("reportContainer");
-  container.style.display = "flex";
+  if (container) container.style.display = "flex";
 
   // 1. Header & Meta
-  document.getElementById("repFileName").innerText = `⚡ ${report.file_name}`;
-  document.getElementById("repSubInfo").innerText = `Rapor ID: ${report.report_id}`;
-  document.getElementById("standaloneReportLink").href = `/reports/${encodeURIComponent(report.report_id)}/index.html`;
+  const fileName = report.file_name || "Bilinmeyen Dosya";
+  const reportId = report.report_id || "";
+  const repFileNameEl = document.getElementById("repFileName");
+  if (repFileNameEl) repFileNameEl.innerText = `⚡ ${fileName}`;
+  const repSubInfoEl = document.getElementById("repSubInfo");
+  if (repSubInfoEl) repSubInfoEl.innerText = reportId ? `Rapor ID: ${reportId}` : "";
+  const standLinkEl = document.getElementById("standaloneReportLink");
+  if (standLinkEl) {
+    standLinkEl.href = reportId ? `/reports/${encodeURIComponent(reportId)}/index.html` : "#";
+  }
 
   const sz = report.size_fmt || (report.file_size ? `${(report.file_size / 1024).toFixed(1)} KB` : "Bilinmiyor");
   const ext = report.extension || (report.file_type ? `.${report.file_type}` : "");
@@ -355,12 +375,15 @@ function renderReport(report) {
   const sha = report.sha256 || report.file_sha256 || "Hesaplandı";
   const date = report.created_at || "Bilinmiyor";
 
-  document.getElementById("repMetaStrip").innerHTML = `
-    <div class="meta-chip"><span>Dosya Boyutu</span><strong>${escapeHtml(sz)}</strong></div>
-    <div class="meta-chip"><span>Format</span><strong>${escapeHtml(fType)} (${escapeHtml(ext)})</strong></div>
-    <div class="meta-chip"><span>Analiz Tarihi</span><strong>${escapeHtml(date)}</strong></div>
-    <div class="meta-chip" style="grid-column: span 2;"><span>SHA-256 Özeti</span><strong>${escapeHtml(sha)}</strong></div>
-  `;
+  const repMetaStripEl = document.getElementById("repMetaStrip");
+  if (repMetaStripEl) {
+    repMetaStripEl.innerHTML = `
+      <div class="meta-chip"><span>Dosya Boyutu</span><strong>${escapeHtml(sz)}</strong></div>
+      <div class="meta-chip"><span>Format</span><strong>${escapeHtml(fType)} (${escapeHtml(ext)})</strong></div>
+      <div class="meta-chip"><span>Analiz Tarihi</span><strong>${escapeHtml(date)}</strong></div>
+      <div class="meta-chip" style="grid-column: span 2;"><span>SHA-256 Özeti</span><strong>${escapeHtml(sha)}</strong></div>
+    `;
+  }
 
   // 2. Gallery Images Setup
   galleryImages = (report.gallery_images || []).map((img) => ({

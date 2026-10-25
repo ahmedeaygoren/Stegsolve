@@ -496,9 +496,9 @@ async def start_analyze_task(
         raise HTTPException(status_code=400, detail="Analiz edilecek dosya sağlanmadı.")
 
     task_id = uuid.uuid4().hex[:12]
-    queue: asyncio.Queue = asyncio.Queue()
+    subscribers = set()
     active_tasks[task_id] = {
-        "queue": queue,
+        "subscribers": subscribers,
         "history": [],
         "completed": False
     }
@@ -510,7 +510,8 @@ async def start_analyze_task(
         ev_dict = ev.to_dict() if hasattr(ev, "to_dict") else ev
         def push():
             active_tasks[task_id]["history"].append(ev_dict)
-            queue.put_nowait(ev_dict)
+            for sub in list(active_tasks[task_id]["subscribers"]):
+                sub.put_nowait(ev_dict)
         loop.call_soon_threadsafe(push)
 
     def run_worker():
@@ -521,18 +522,26 @@ async def start_analyze_task(
                 zsteg_all=zsteg_all,
                 event_callback=event_emitter
             )
-            done_ev = {"stage": "complete", "progress": 100, "message": "Analiz tamamlandı!", "summary": summary}
+            done_ev = {
+                "stage": "complete",
+                "progress": 100,
+                "message": "Analiz tamamlandı!",
+                "report_id": summary.get("report_id"),
+                "summary": summary
+            }
             def push_done():
                 active_tasks[task_id]["history"].append(done_ev)
                 active_tasks[task_id]["completed"] = True
-                queue.put_nowait(done_ev)
+                for sub in list(active_tasks[task_id]["subscribers"]):
+                    sub.put_nowait(done_ev)
             loop.call_soon_threadsafe(push_done)
         except Exception as e:
             err_ev = {"stage": "error", "progress": 100, "message": f"Hata: {str(e)}"}
             def push_err():
                 active_tasks[task_id]["history"].append(err_ev)
                 active_tasks[task_id]["completed"] = True
-                queue.put_nowait(err_ev)
+                for sub in list(active_tasks[task_id]["subscribers"]):
+                    sub.put_nowait(err_ev)
             loop.call_soon_threadsafe(push_err)
 
     asyncio.create_task(asyncio.to_thread(run_worker))
@@ -547,23 +556,28 @@ async def stream_analysis_progress(task_id: str):
         raise HTTPException(status_code=404, detail="Aktif görev bulunamadı.")
 
     task_data = active_tasks[task_id]
-    queue = task_data["queue"]
+    sub_queue: asyncio.Queue = asyncio.Queue()
 
     async def event_generator():
-        # 1. Önce geçmiş olayları gönder
-        sent_indices = 0
-        for ev in list(task_data["history"]):
-            sent_indices += 1
-            yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
-            if ev.get("stage") in ("complete", "error"):
-                return
+        # 1. Geçmiş olayların anlık görüntüsünü al ve dinleyiciyi kaydet
+        history_snapshot = list(task_data["history"])
+        task_data["subscribers"].add(sub_queue)
 
-        # 2. Canlı olayları kuyruktan bekle
-        while True:
-            msg = await queue.get()
-            yield f"data: {json.dumps(msg, ensure_ascii=False)}\n\n"
-            if msg.get("stage") in ("complete", "error"):
-                break
+        try:
+            # Önce geçmiş olayları sırayla gönder
+            for ev in history_snapshot:
+                yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+                if ev.get("stage") in ("complete", "error"):
+                    return
+
+            # Canlı olayları kuyruktan bekle
+            while True:
+                msg = await sub_queue.get()
+                yield f"data: {json.dumps(msg, ensure_ascii=False)}\n\n"
+                if msg.get("stage") in ("complete", "error"):
+                    break
+        finally:
+            task_data["subscribers"].discard(sub_queue)
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
 
