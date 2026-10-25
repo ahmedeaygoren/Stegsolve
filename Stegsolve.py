@@ -1083,6 +1083,120 @@ class StegoAnalyzer:
         except Exception as e:
             print(f"[-] zsteg analizi sırasında hata oluştu: {e}")
 
+    def run_stepped_lsb_analysis(self) -> None:
+        """zsteg'in atladığı aralıklı/atlamalı (stepped/interleaved, örn. step=2,3,4) LSB piksellerini
+        ve uzunluk önekli (length-prefixed) bayrak yapılarını otomatik tarar ve çözer."""
+        ext = os.path.splitext(self.file_path)[1].lower()
+        if ext not in ['.png', '.bmp']:
+            return
+
+        print("[+] İleri Düzey Atlamalı (Stepped LSB / Interleaved) Piksel Taraması yapılıyor...")
+        try:
+            img = cv2.imread(self.file_path, cv2.IMREAD_UNCHANGED)
+            if img is None:
+                return
+
+            h, w = img.shape[:2]
+            if len(img.shape) == 3 and img.shape[2] == 4:
+                b, g, r, a = cv2.split(img)
+                channels_dict = {
+                    'RGB': [r, g, b],
+                    'BGR': [b, g, r],
+                    'R': [r],
+                    'G': [g],
+                    'B': [b],
+                    'A': [a],
+                    'RGBA': [r, g, b, a]
+                }
+            elif len(img.shape) == 3 and img.shape[2] == 3:
+                b, g, r = cv2.split(img)
+                channels_dict = {
+                    'RGB': [r, g, b],
+                    'BGR': [b, g, r],
+                    'R': [r],
+                    'G': [g],
+                    'B': [b]
+                }
+            else:
+                channels_dict = {'Gray': [img]}
+
+            stepped_findings = []
+
+            for ch_name, ch_list in channels_dict.items():
+                lsb_matrices = [ch & 1 for ch in ch_list]
+                
+                for step in [2, 3, 4, 1]:
+                    for offset in range(min(step, 2)):
+                        bits = []
+                        for y in range(min(25, h)):
+                            for x in range(offset, w, step):
+                                for mat in lsb_matrices:
+                                    bits.append(mat[y, x])
+
+                        n_bytes = len(bits) // 8
+                        if n_bytes < 8:
+                            continue
+
+                        byte_arr = bytearray()
+                        for i in range(0, n_bytes * 8, 8):
+                            val = 0
+                            for bi in range(8):
+                                val = (val << 1) | bits[i + bi]
+                            byte_arr.append(val)
+
+                        # 1. Uzunluk önekli format kontrolü: örn. '16:TFdmMDdyc01iaUE2'
+                        m_len = re.search(rb'^(\d{1,4}):([A-Za-z0-9+/=_-]{6,})', byte_arr)
+                        if m_len:
+                            p_len = int(m_len.group(1))
+                            payload = m_len.group(2)[:p_len].decode('latin1', errors='ignore')
+                            tag = f"Stepped LSB ({ch_name}, step={step}, offset={offset})"
+                            full_cand = f"{p_len}:{payload}"
+                            if full_cand not in [f[1] for f in stepped_findings]:
+                                stepped_findings.append((tag, full_cand, payload))
+
+                        # 2. Doğrudan CTF bayrak kalıbı kontrolü
+                        for flag_match in self.flag_pattern.findall(byte_arr[:512].decode('latin1', errors='ignore')):
+                            tag = f"Stepped LSB ({ch_name}, step={step})"
+                            if flag_match not in [f[2] for f in stepped_findings]:
+                                stepped_findings.append((tag, flag_match, flag_match))
+
+                        # 3. Anlamlı Base64 dizileri (en az 12 karakter)
+                        for b64_cand in re.findall(rb'[A-Za-z0-9+/]{12,}={0,2}', byte_arr[:256]):
+                            cand_str = b64_cand.decode('latin1')
+                            tag = f"Stepped LSB ({ch_name}, step={step}, offset={offset})"
+                            if cand_str not in [f[2] for f in stepped_findings]:
+                                stepped_findings.append((tag, cand_str, cand_str))
+
+            if stepped_findings:
+                print(f"[!!!] ATLAMALI LSB (Stepped LSB) İÇERİSİNDE VERİ TESPİT EDİLDİ!")
+                for tag, raw_str, payload in stepped_findings:
+                    print(f"      [{tag}]: {raw_str}")
+                    # Otomatik Base64 decode dene
+                    try:
+                        dec = base64.b64decode(payload + '=' * ((4 - len(payload) % 4) % 4)).decode('utf-8', errors='ignore')
+                        if dec and len(dec) >= 4 and sum(1 for c in dec if c in string.printable) / len(dec) > 0.8:
+                            print(f"      [!!!] Base64 Çözümü: >>> {dec} <<<")
+                            with open(os.path.join(self.output_dir, "FOUND_FLAGS.txt"), "a", encoding="utf-8") as ff:
+                                ff.write(f"\n--- {tag} ---\nHam Veri: {raw_str}\nÇözülmüş Parola/Bayrak: {dec}\n")
+                            
+                            self.decoded_findings.append({
+                                'method': f'{tag} -> Base64',
+                                'source': 'Stepped LSB',
+                                'original': raw_str,
+                                'decoded': dec,
+                                'carved_file': None,
+                                'flags': [dec],
+                                'urls': [],
+                                'finding_type': 'Flag'
+                            })
+                    except Exception:
+                        pass
+                    self._search_flags_in_text(tag, payload)
+            else:
+                print("[+] Atlamalı LSB taraması tamamlandı: Belirgin gizli veri kalıbı bulunamadı.")
+        except Exception as e:
+            print(f"[-] Atlamalı LSB analizi hatası: {e}")
+
     def _inspect_extracted_files(self, extract_dir: str, source_tag: str) -> None:
         """Çıkartılan dosyaları listeler, boyutlarını gösterir, önizlemelerini ve içeriklerini kaydeder."""
         if not os.path.exists(extract_dir):
@@ -1407,7 +1521,7 @@ class StegoAnalyzer:
             except Exception:
                 pass
 
-        decoded_findings = []
+        decoded_findings = list(self.decoded_findings)
         decoded_files_dir = os.path.join(self.output_dir, "decoded_files")
 
         def record_finding(source: str, method: str, original: str, raw_bytes: bytes, decoded_text: Optional[str]) -> bool:
@@ -1608,6 +1722,11 @@ class StegoAnalyzer:
             for fl in self.flag_pattern.findall(raw_flags_text):
                 if fl not in flags:
                     flags.append(fl)
+            for line in raw_flags_text.splitlines():
+                if "Parola/Bayrak:" in line or "Bayrak/Metin:" in line:
+                    val = line.split(":", 1)[1].strip()
+                    if val and val not in flags:
+                        flags.append(val)
 
         # 3. Bit Düzlemleri Görselleri
         grid_img = None
@@ -2497,6 +2616,7 @@ function copyText(txt) {{
         # 3. Aşama: Özel Steganografi Araçları (zsteg & steghide)
         if ext in ['.png', '.bmp']:
             self.run_zsteg()
+            self.run_stepped_lsb_analysis()
 
         if ext in ['.jpg', '.jpeg', '.bmp', '.wav', '.au']:
             self.run_steghide()

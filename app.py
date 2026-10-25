@@ -136,6 +136,11 @@ def _load_or_build_report_summary(report_dir: str) -> Dict[str, Any]:
             for fl in flag_pattern.findall(raw_flags_text):
                 if fl not in flags:
                     flags.append(fl)
+            for line in raw_flags_text.splitlines():
+                if "Parola/Bayrak:" in line or "Bayrak/Metin:" in line:
+                    val = line.split(":", 1)[1].strip()
+                    if val and val not in flags:
+                        flags.append(val)
 
     bit_planes_dir = os.path.join(report_dir, "bit_planes")
     grid_img = None
@@ -323,6 +328,11 @@ async def list_demos():
             "title": "Eyfel Kulesi (JPEG SOF0 Yükseklik Manipülasyonu CTF)",
             "badge": "SOF0 Kırpma + DCT Scan + Otomatik OCR",
             "description": "JPEG SOF0 başlığında yüksekliği (HH HH) yapay olarak düşürülüp alt sıradaki hiCTF{u_got_me} bayrağı gizlenmiş klasik CTF steganografi örneği."
+        },
+        "scrooge_stepped_lsb.png": {
+            "title": "Varyemez Amca (Root-Me Stepped LSB CTF)",
+            "badge": "Aralıklı LSB (Step=2) + Base64 Payload",
+            "description": "Root-Me 'PNG - Least Significant Bit' sorusu: zsteg'in atladığı 2 piksel aralıklı (step=2) LSB piksel gizleme ve Base64 çözümü."
         }
     }
     if os.path.exists(TESTIMAGES_DIR):
