@@ -98,7 +98,7 @@ class AnalysisEvent:
 
 # Standard CTF Flag pattern used across the engine
 FLAG_PATTERN = re.compile(
-    r'(?:FLAG|CTF|SECRET|PASS|KEY|SV|SiberVatan|hiCTF)\{[A-Za-z0-9_\-\+\=\!\?\.@#\$%^&*~]{3,100}\}',
+    r'(?:[A-Za-z0-9_]{0,15}CTF|FLAG|SECRET|PASS|KEY|SV|SiberVatan|hiCTF)\{[A-Za-z0-9_\-\+\=\!\?\.@#\$%^&*~]{3,100}\}',
     re.IGNORECASE
 )
 

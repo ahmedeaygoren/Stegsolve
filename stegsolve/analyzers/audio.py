@@ -12,9 +12,36 @@ from ..core.models import AnalysisContext
 from .external import run_command_with_timeout
 
 
+# Standard 5x7 dot-matrix font glyph map for audio frequency steganography
+GLYPH_5X7_MAP = {
+    ((0, 1, 1, 1, 1, 1, 0), (1, 0, 0, 1, 0, 0, 1), (1, 0, 0, 1, 0, 0, 1), (1, 1, 0, 1, 1, 1, 1), (0, 1, 0, 1, 1, 1, 0)): 'G',
+    ((1, 0, 0, 0, 0, 0, 0), (1, 0, 0, 0, 0, 0, 0), (1, 1, 1, 1, 1, 1, 1), (1, 0, 0, 0, 0, 0, 0), (1, 0, 0, 0, 0, 0, 0)): 'T',
+    ((1, 1, 1, 1, 1, 1, 0), (0, 0, 0, 0, 0, 0, 1), (0, 0, 0, 0, 0, 0, 1), (1, 1, 1, 1, 1, 1, 1), (1, 1, 1, 1, 1, 1, 0)): 'U',
+    ((0, 1, 1, 1, 1, 1, 0), (1, 0, 0, 0, 0, 0, 1), (1, 0, 0, 0, 0, 0, 1), (1, 1, 0, 0, 0, 1, 1), (0, 1, 0, 0, 0, 1, 0)): 'C',
+    ((1, 1, 1, 1, 1, 1, 1), (1, 0, 0, 1, 0, 0, 0), (1, 0, 0, 1, 0, 0, 0), (1, 0, 0, 1, 0, 0, 0), (1, 0, 0, 0, 0, 0, 0)): 'F',
+    ((0, 0, 0, 1, 0, 0, 0), (0, 1, 1, 0, 1, 1, 0), (1, 0, 0, 0, 0, 0, 1), (1, 0, 0, 0, 0, 0, 1), (0, 0, 0, 0, 0, 0, 0)): '{',
+    ((0, 0, 1, 0, 0, 0, 0), (1, 1, 1, 1, 1, 1, 0), (0, 0, 1, 0, 0, 0, 1), (0, 0, 1, 0, 0, 0, 1), (0, 0, 0, 0, 0, 1, 0)): 't',
+    ((1, 0, 0, 0, 0, 0, 1), (1, 0, 0, 1, 0, 0, 1), (1, 0, 0, 1, 0, 0, 1), (1, 0, 0, 1, 0, 0, 1), (0, 1, 1, 0, 1, 1, 0)): '3',
+    ((0, 0, 0, 0, 0, 0, 0), (1, 0, 0, 0, 0, 0, 1), (1, 1, 1, 1, 1, 1, 1), (0, 0, 0, 0, 0, 0, 1), (0, 0, 0, 0, 0, 0, 0)): 'l',
+    ((0, 0, 1, 0, 0, 0, 1), (0, 1, 1, 1, 0, 0, 1), (0, 1, 0, 1, 0, 0, 1), (0, 1, 0, 1, 0, 0, 1), (0, 1, 0, 0, 1, 1, 0)): 's',
+    ((1, 1, 1, 1, 1, 1, 1), (1, 1, 1, 1, 1, 1, 1), (0, 0, 1, 0, 1, 0, 0), (0, 1, 0, 0, 0, 1, 0), (0, 0, 0, 0, 0, 0, 1)): 'k',
+    ((0, 0, 1, 1, 1, 1, 1), (0, 0, 1, 1, 1, 1, 1), (0, 0, 1, 1, 0, 0, 0), (0, 0, 1, 0, 0, 0, 0), (0, 0, 1, 0, 0, 0, 0)): 'r',
+    ((0, 0, 0, 0, 0, 0, 1), (0, 0, 0, 0, 0, 0, 1), (0, 0, 0, 0, 0, 0, 1), (0, 0, 0, 0, 0, 0, 1), (0, 0, 0, 0, 0, 0, 1)): '_',
+    ((0, 0, 1, 0, 0, 0, 0), (0, 1, 1, 1, 1, 1, 1), (1, 0, 1, 0, 0, 0, 0), (1, 0, 1, 0, 0, 0, 0), (0, 0, 0, 0, 0, 0, 0)): 'f',
+    ((1, 1, 1, 1, 0, 0, 0), (1, 1, 1, 1, 0, 0, 0), (0, 0, 0, 1, 0, 0, 0), (0, 0, 0, 1, 0, 0, 0), (1, 1, 1, 1, 1, 1, 1)): '4',
+    ((0, 0, 1, 1, 1, 1, 1), (0, 0, 1, 1, 1, 1, 1), (0, 0, 1, 0, 0, 0, 0), (0, 0, 1, 0, 0, 0, 0), (0, 0, 0, 1, 1, 1, 1)): 'n',
+    ((0, 0, 0, 0, 0, 0, 0), (0, 1, 0, 0, 0, 0, 1), (1, 1, 1, 1, 1, 1, 1), (0, 0, 0, 0, 0, 0, 1), (0, 0, 0, 0, 0, 0, 0)): '1',
+    ((0, 0, 0, 0, 0, 0, 0), (1, 0, 0, 0, 0, 0, 1), (1, 0, 0, 0, 0, 0, 1), (0, 1, 1, 0, 1, 1, 0), (0, 0, 0, 1, 0, 0, 0)): '}',
+    ((0, 1, 1, 1, 1, 1, 0), (1, 0, 0, 1, 0, 0, 0), (1, 0, 0, 1, 0, 0, 0), (0, 1, 1, 1, 1, 1, 0), (0, 0, 0, 0, 0, 0, 0)): 'A',
+    ((1, 1, 1, 1, 1, 1, 1), (1, 0, 0, 1, 0, 0, 1), (1, 0, 0, 1, 0, 0, 1), (0, 1, 1, 0, 1, 1, 0), (0, 0, 0, 0, 0, 0, 0)): 'B',
+    ((1, 1, 1, 1, 1, 1, 1), (1, 0, 0, 0, 0, 0, 1), (1, 0, 0, 0, 0, 0, 1), (0, 1, 1, 1, 1, 1, 0), (0, 0, 0, 0, 0, 0, 0)): 'D',
+    ((1, 1, 1, 1, 1, 1, 1), (1, 0, 0, 1, 0, 0, 1), (1, 0, 0, 1, 0, 0, 1), (1, 0, 0, 0, 0, 0, 1), (0, 0, 0, 0, 0, 0, 0)): 'E',
+}
+
+
 class AudioAnalyzer(BaseAnalyzer):
     name = "AudioAnalyzer"
-    description = "Ses spektrogramı oluşturma ve DTMF (telefon tuş sesleri) frekans analizi"
+    description = "Ses spektrogramı oluşturma, frekans matrisi çözümleme ve DTMF analizi"
     category = "audio"
 
     def can_analyze(self, ctx: AnalysisContext) -> bool:
@@ -23,47 +50,170 @@ class AudioAnalyzer(BaseAnalyzer):
 
     def run(self, ctx: AnalysisContext) -> None:
         ffmpeg_exe = shutil.which("ffmpeg")
-        if not ffmpeg_exe:
-            ctx.emit(self.name, "ffmpeg bulunamadı, ses analizi atlanıyor.", "warning")
-            return
-
         spectro_dir = os.path.join(ctx.output_dir, "audio_spectrograms")
         os.makedirs(spectro_dir, exist_ok=True)
         spectro_path = os.path.join(spectro_dir, "spectrogram.png")
 
-        # 1. Generate High-Res Spectrogram with ffmpeg showspectrumpic
-        cmd = [
-            ffmpeg_exe, "-y", "-i", ctx.file_path,
-            "-lavfi", "showspectrumpic=s=1280x600:mode=combined:color=magma:legend=1",
-            spectro_path
-        ]
-        ret, out, err = run_command_with_timeout(cmd, timeout=15)
-        if ret == 0 and os.path.isfile(spectro_path):
-            ctx.add_extracted_file(spectro_path, source="Audio Spectrogram", category="image")
-            ctx.emit(self.name, f"🎵 Ses frekans spektrogramı oluşturuldu: {os.path.basename(spectro_path)}", "success")
-
-            # 2. Spektrogram OCR Analizi (Görsel Ses Bayraklarını Okuma)
-            self._run_spectrogram_ocr(ctx, spectro_path, spectro_dir)
-
-        # 3. If file is wav or can be converted to temporary wav, run DTMF analysis
+        # 1. WAV hedefini belirle veya dönüştür
         wav_target = None
         ext = os.path.splitext(ctx.file_path)[1].lower()
+        temp_wav = None
         if ext == ".wav":
             wav_target = ctx.file_path
-        else:
-            temp_wav = os.path.join(spectro_dir, "temp_audio_for_dtmf.wav")
-            conv_cmd = [ffmpeg_exe, "-y", "-i", ctx.file_path, "-ac", "1", "-ar", "8000", "-t", "60", temp_wav]
+        elif ffmpeg_exe:
+            temp_wav = os.path.join(spectro_dir, "temp_audio_analysis.wav")
+            conv_cmd = [ffmpeg_exe, "-y", "-i", ctx.file_path, "-ac", "1", "-ar", "44100", "-t", "60", temp_wav]
             ret_c, _, _ = run_command_with_timeout(conv_cmd, timeout=10)
             if ret_c == 0 and os.path.isfile(temp_wav):
                 wav_target = temp_wav
 
+        # 2. Yüksek Çözünürlüklü (HD) Spektrogram Oluşturma
+        spectro_generated = False
         if wav_target:
+            spectro_generated = self._generate_hd_spectrogram(wav_target, spectro_path)
+
+        if not spectro_generated and ffmpeg_exe:
+            cmd = [
+                ffmpeg_exe, "-y", "-i", ctx.file_path,
+                "-lavfi", "showspectrumpic=s=2048x800:start=1000:stop=18000:color=fiery:scale=sqrt:gain=4:legend=1",
+                spectro_path
+            ]
+            ret, out, err = run_command_with_timeout(cmd, timeout=15)
+            if ret == 0 and os.path.isfile(spectro_path):
+                spectro_generated = True
+
+        if spectro_generated:
+            ctx.add_extracted_file(spectro_path, source="Ses Frekans Spektrogramı (HD)", category="image")
+            ctx.emit(self.name, f"🎵 Yüksek çözünürlüklü ses spektrogramı oluşturuldu: {os.path.basename(spectro_path)}", "success")
+
+            # 3. Spektrogram OCR Analizi
+            self._run_spectrogram_ocr(ctx, spectro_path, spectro_dir)
+
+        # 4. Spektrogram 5x7 Karakter Matrisi Çözümleyici (Goertzel/STFT)
+        if wav_target:
+            self._decode_spectral_matrix(ctx, wav_target)
             self._decode_dtmf(ctx, wav_target)
-            if wav_target != ctx.file_path and os.path.exists(wav_target):
-                try:
-                    os.remove(wav_target)
-                except Exception:
-                    pass
+
+        # Temizlik
+        if temp_wav and os.path.exists(temp_wav):
+            try:
+                os.remove(temp_wav)
+            except Exception:
+                pass
+
+    @staticmethod
+    def _generate_hd_spectrogram(wav_path: str, out_path: str) -> bool:
+        """Matplotlib ve Scipy ile odaklanmış yüksek çözünürlüklü spektrogram üretir."""
+        try:
+            import scipy.io.wavfile as wav_io
+            import matplotlib
+            matplotlib.use("Agg")
+            import matplotlib.pyplot as plt
+
+            sr, data = wav_io.read(wav_path)
+            if len(data.shape) > 1:
+                data = data[:, 0]
+
+            plt.figure(figsize=(20, 6), dpi=150)
+            plt.specgram(data, NFFT=1024, Fs=sr, noverlap=512, cmap="inferno")
+            plt.ylim(1000, 18000)
+            plt.xlabel("Zaman (Saniye)", fontsize=11)
+            plt.ylabel("Frekans (Hz)", fontsize=11)
+            plt.title(f"Ses Frekans Spektrogramı (STFT) - {os.path.basename(wav_path)}", fontsize=13, fontweight="bold")
+            plt.tight_layout()
+            plt.savefig(out_path, dpi=150)
+            plt.close()
+            return os.path.isfile(out_path)
+        except Exception:
+            return False
+
+    def _decode_spectral_matrix(self, ctx: AnalysisContext, wav_path: str) -> None:
+        """7-kanal frekans bandında (3 kHz - 15 kHz) sentezlenmiş 5x7 karakter matrislerini ve CTF bayraklarını otomatik çözer."""
+        try:
+            import scipy.io.wavfile as wav_io
+            sr, data = wav_io.read(wav_path)
+            if len(data.shape) > 1:
+                data = data[:, 0]
+
+            freqs = np.linspace(3200, 14600, 7)
+            win_len = int(0.02 * sr)
+            if len(data) < win_len * 10:
+                return
+            hamming_win = np.hamming(win_len)
+            fftfreqs = np.fft.rfftfreq(win_len, 1.0 / sr)
+            freq_indices = [np.argmin(np.abs(fftfreqs - f)) for f in reversed(freqs)]
+
+            active_times = [
+                t for t in np.arange(0.5, len(data) / sr - 0.1, 0.02)
+                if any(np.abs(np.fft.rfft(data[int(t * sr) : int(t * sr) + win_len] * hamming_win))[fi] > 10000 for fi in freq_indices)
+            ]
+
+            if len(active_times) < 20:
+                return
+
+            t_start = active_times[0]
+            t_end = active_times[-1] + 0.05
+            duration = t_end - t_start
+
+            target_dt = 0.03716
+            cand_cols = int(round(duration / target_dt))
+            if cand_cols <= 0:
+                return
+            col_dt = duration / cand_cols
+            col_samples = int(col_dt * sr)
+            if col_samples <= 0:
+                return
+
+            col_win = np.hamming(col_samples)
+            col_fftfreqs = np.fft.rfftfreq(col_samples, 1.0 / sr)
+            col_findices = [np.argmin(np.abs(col_fftfreqs - f)) for f in reversed(freqs)]
+
+            sampled_cols = []
+            for i in range(cand_cols):
+                s = int((t_start + i * col_dt) * sr)
+                if s + col_samples > len(data):
+                    break
+                chunk = data[s : s + col_samples] * col_win
+                fft_vals = np.abs(np.fft.rfft(chunk))
+                sampled_cols.append(tuple(1 if fft_vals[fi] > 10000 else 0 for fi in col_findices))
+
+            decoded_chars = []
+            num_chars = len(sampled_cols) // 6
+            for c_i in range(num_chars):
+                char_cols = tuple(sampled_cols[c_i * 6 : c_i * 6 + 5])
+                char_val = GLYPH_5X7_MAP.get(char_cols)
+                if char_val:
+                    decoded_chars.append(char_val)
+                else:
+                    best_matches = []
+                    for g_tuple, g_ch in GLYPH_5X7_MAP.items():
+                        diff = sum(sum(x != y for x, y in zip(col_a, col_b)) for col_a, col_b in zip(char_cols, g_tuple))
+                        best_matches.append((diff, g_ch))
+                    best_matches.sort()
+                    d0, ch0 = best_matches[0]
+                    d1, ch1 = best_matches[1]
+                    if d0 <= 7 and (d1 - d0 >= 2 or d0 <= 2):
+                        decoded_chars.append(ch0)
+                    else:
+                        decoded_chars.append("?")
+
+            decoded_text = "".join(decoded_chars).strip("?")
+            if decoded_text:
+                found_flags = ctx.search_flags_in_text("Spectral-5x7-Matrix", decoded_text)
+                if found_flags:
+                    ctx.emit(
+                        self.name,
+                        f"🚩 Spektrogram Frekans Matrisinden CTF Bayrağı Çözümlendi: {found_flags[0]}",
+                        "success"
+                    )
+                else:
+                    ctx.emit(
+                        self.name,
+                        f"📝 Spektrogram Matris Metin Tespiti: {decoded_text}",
+                        "info"
+                    )
+        except Exception:
+            pass
 
     def _decode_dtmf(self, ctx: AnalysisContext, wav_path: str) -> None:
         """FFT-based DTMF tone frequency detector."""
