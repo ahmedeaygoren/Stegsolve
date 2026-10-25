@@ -35,8 +35,23 @@ Dosyaların içerisine gizlenmiş bayrakları (flag), anlamlı metinleri, zafiye
 - **Video ve Kare (Frame) Analizi:** Girdi dosyası bir video (`.mp4`, `.avi`, `.mov`, `.mkv`) ise, `ffmpeg` kullanarak videoyu karelerine ayırır ve her bir kare üzerinde otomatik görüntü işleme yapar.
 - **0'dan 7'ye Tam Bit Düzlemi (Bit Planes) Analizi:** Klasik Stegsolve aracında olduğu gibi her bir renk kanalı (Red, Green, Blue, Alpha) için **tüm 8 biti (Bit 0, 1, 2, 3, 4, 5, 6, 7)**, ters çevrilmiş negatif düzlemi (**Invert**) ve LSB/MSB yarılarını eksiksiz üretir.
 - **Gömülü Dosya Tespiti (Binwalk):** Dosya içerisine gizlenmiş başka dosyalar (embedded files) varsa bunları `binwalk` yardımıyla tespit eder ve otomatik olarak dışarı çıkartır.
+- **🐳 Tam Kapsamlı Web Platformu (FastAPI + Docker):** Her işletim sisteminde (Windows, macOS, Linux) hiçbir harici araç kurmaya gerek kalmadan, tek komutla (`docker compose up --build`) izole bir Linux konteyneri içinde çalışan interaktif Web Uygulaması:
+  - **🎯 Tek Tıkla CTF Demo Galerisi:** `testimages/` içindeki örnek CTF dosyalarını tek tıkla anında analiz etme.
+  - **🔬 İnteraktif Hex & Magic Bytes İnceleyici:** Dosya başlıklarını, JPEG/PNG marker noktalarını ve Binwalk gömülü imza offset'lerini tek tıkla Hex + ASCII tablosunda görüntüleme.
+  - **🔁 Alt Dosyaları Yeniden Analiz Etme (Recursive Analysis):** Binwalk, Steghide veya zsteg ile çıkartılan gömülü dosyaları web arayüzünden tek tıkla tekrar analiz motoruna sokabilme.
 
-## 📋 Gereksinimler
+## 🐳 Docker ile Web Platformu Kurulumu (Önerilen - Tüm Platformlar)
+
+Windows, macOS veya Linux üzerinde `exiftool`, `binwalk`, `steghide`, `zsteg`, `ffmpeg`, `tesseract` ve `strings` araçlarını tek tek kurmakla uğraşmadan tüm sistemi **Docker** ile tek komutla ayağa kaldırabilirsiniz:
+
+```bash
+docker compose up --build
+```
+
+Konteyner başladıktan sonra tarayıcınızdan şu adrese gidin:
+👉 **http://localhost:8080**
+
+## 📋 Gereksinimler (Yerel CLI Kullanımı İçin)
 
 Aracın sorunsuz çalışabilmesi için sisteminizde aşağıdaki Python kütüphanelerinin ve sistem araçlarının kurulu olması gerekmektedir.
 

@@ -1,3 +1,7 @@
-opencv-python
+opencv-python-headless
 numpy
 tqdm
+Pillow
+fastapi
+uvicorn[standard]
+python-multipart

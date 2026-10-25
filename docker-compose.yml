@@ -1,0 +1,13 @@
+services:
+  stegsolve-web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: stegsolve-web
+    ports:
+      - "8080:8000"
+    volumes:
+      - ./reports:/app/reports
+      - ./uploads:/app/uploads
+      - ./testimages:/app/testimages:ro
+    restart: unless-stopped

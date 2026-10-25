@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Stegsolve Web Platform — Siber İstihbarat & Steganografi</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+
+  <!-- Üst Navigasyon ve Motor Durumu -->
+  <nav class="navbar">
+    <div class="brand">
+      <div class="brand-logo">🕵️</div>
+      <div>
+        <div class="brand-title">STEGSOLVE // DFIR &amp; CTF WORKBENCH</div>
+        <div class="brand-sub">Otomatik Steganografi, Siber İstihbarat (IOC) ve Adli Bilişim Analiz Platformu</div>
+      </div>
+    </div>
+    <div id="toolPills" class="tool-pills">
+      <span class="tool-pill"><span class="dot"></span>Motor Kontrol Ediliyor...</span>
+    </div>
+  </nav>
+
+  <!-- Ana Çalışma Alanı -->
+  <div class="workspace">
+
+    <!-- Sol Kontrol Paneli (Dosya Yükleme, CTF Demo Galerisi, Geçmiş) -->
+    <aside class="sidebar">
+
+      <!-- 1. Dosya Yükleme ve Parametreler -->
+      <div class="panel">
+        <div class="panel-title">
+          <span>📤 Yeni Dosya Analizi</span>
+          <span style="font-size: 10px; color: var(--accent-green);">MAX 100MB</span>
+        </div>
+
+        <form id="uploadForm">
+          <input type="file" id="fileInput" style="display: none;" accept=".png,.jpg,.jpeg,.bmp,.webp,.tiff,.wav,.mp3,.au,.ogg,.flac,.mp4,.avi,.mov,.mkv" />
+          <div id="dropzone" class="dropzone">
+            <div class="dropzone-icon">📁</div>
+            <div id="dropzoneTitle" class="dropzone-title">Dosyayı Sürükleyin veya Seçin</div>
+            <div class="dropzone-sub">Görsel (PNG, JPG, BMP, WEBP) • Ses (WAV, MP3) • Video (MP4, AVI)</div>
+          </div>
+
+          <div class="options-box">
+            <div>
+              <label class="field-label" for="passphraseInput">🔑 Steghide Özel Parola (Opsiyonel)</label>
+              <input type="text" id="passphraseInput" class="text-input" placeholder="Boş bırakılırsa otomatik parola avcısı çalışır..." />
+            </div>
+
+            <label class="checkbox-row">
+              <input type="checkbox" id="zstegAllCheck" />
+              <span>🔍 <strong>zsteg Derin Tarama (-a)</strong> (PNG/BMP tüm kanal kombinasyonları)</span>
+            </label>
+
+            <button type="submit" id="analyzeBtn" class="btn-primary">
+              <span>⚡ TAM KAPSAMLI ANALİZİ BAŞLAT</span>
+            </button>
+          </div>
+        </form>
+      </div>
+
+      <!-- 2. Tek Tıkla CTF Demo Galerisi -->
+      <div class="panel">
+        <div class="panel-title">
+          <span>🎯 Tek Tıkla CTF Demo Galerisi</span>
+        </div>
+        <div id="demoList" class="demo-list">
+          <div style="font-size: 12px; color: var(--text-muted);">Demo senaryoları yükleniyor...</div>
+        </div>
+      </div>
+
+      <!-- 3. Analiz Geçmişi -->
+      <div class="panel">
+        <div class="panel-title">
+          <span>🕒 Analiz Geçmişi &amp; Raporlar</span>
+          <button onclick="loadHistory()" class="btn-secondary" style="padding: 2px 8px; font-size: 11px;">↻ Yenile</button>
+        </div>
+        <div id="historyList" class="history-list">
+          <div style="font-size: 12px; color: var(--text-muted);">Rapor geçmişi yükleniyor...</div>
+        </div>
+      </div>
+
+    </aside>
+
+    <!-- Sağ Ana Analiz ve Rapor Ekranı -->
+    <main class="main-area">
+
+      <!-- Yükleniyor / İşleniyor Kutusu -->
+      <div id="loadingBox" class="loading-box">
+        <div class="spinner"></div>
+        <h3 id="loadingTitle" style="color: #fff; font-size: 18px; margin-bottom: 6px;">Steganografi ve Adli Bilişim Motoru Çalışıyor...</h3>
+        <p style="font-size: 13px; color: var(--text-muted);">
+          PNG/JPEG Boyut Onarımı • ExifTool • Strings &amp; XMP • Binwalk • zsteg &amp; Steghide • 0-7 Bit Düzlemleri • Mini CyberChef
+        </p>
+      </div>
+
+      <!-- Karşılama Ekranı (Henüz bir rapor seçilmediyse) -->
+      <div id="welcomeHero" class="welcome-hero">
+        <h2 style="font-size: 24px; color: #fff; margin-bottom: 8px;">🕵️ Stegsolve Siber İstihbarat ve Steganografi Platformu</h2>
+        <p style="color: var(--text-muted); max-width: 740px; margin: 0 auto; font-size: 14px;">
+          Sol panelden yeni bir görsel, ses veya video dosyası yükleyin ya da <strong>Tek Tıkla CTF Demo Galerisi</strong> içindeki hazır CTF görsellerinden birini seçerek analizi hemen başlatın.
+        </p>
+
+        <div class="feature-grid">
+          <div class="feature-box">
+            <h4>🖼️ 0-7 Tam Bit-Plane &amp; Alpha Gezgini</h4>
+            <p>Kırmızı, Yeşil, Mavi ve Şeffaflık (Alpha) kanallarının 0-7 bit düzlemleri, Invert ve LSB/MSB yarıları arasında klavye ok tuşlarıyla anlık gezinme ve 15x Zoom.</p>
+          </div>
+          <div class="feature-box">
+            <h4>🔧 PNG IHDR CRC &amp; JPEG SOF Onarımı</h4>
+            <p>Bayrak gizlemek için kırpılmış PNG ve JPEG boyutlarını milisaniyeler içinde otomatik tespit eder, onarır ve kurtarılan pikselleri OCR ile tarar.</p>
+          </div>
+          <div class="feature-box">
+            <h4>🧠 Mini CyberChef &amp; Parola Avcısı</h4>
+            <p>Steghide için dinamik parola adayları üretir; çıkarılan verilerde Base64, Base32, Hex, Binary, ROT13 ve Ters Metin çözümlerini otomatik uygular.</p>
+          </div>
+          <div class="feature-box">
+            <h4>🔬 İnteraktif Hex &amp; Magic Bytes</h4>
+            <p>Dosya başlıklarını, JPEG/PNG marker noktalarını ve Binwalk gömülü arşiv offset'lerini tek tıkla Hex + ASCII tablosunda inceleyin.</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Aktif Analiz Raporu Görünümü -->
+      <div id="reportContainer" style="display: none; flex-direction: column; gap: 16px;">
+
+        <!-- Rapor Üst Bilgisi -->
+        <div class="report-header">
+          <div class="report-header-top">
+            <div>
+              <h2 id="repFileName" style="font-size: 20px; color: #fff;">Dosya Adı</h2>
+              <div id="repSubInfo" style="font-size: 12px; color: var(--accent-cyan); font-family: var(--font-mono);"></div>
+            </div>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+              <button onclick="openModalIndex(0)" class="btn-secondary">⚡ Tam Ekran Bit Gezgini</button>
+              <a id="standaloneReportLink" href="#" target="_blank" class="btn-secondary">🌐 Bağımsız HTML Raporu Aç</a>
+            </div>
+          </div>
+          <div id="repMetaStrip" class="meta-strip"></div>
+        </div>
+
+        <!-- Bulunan Bayraklar Banner -->
+        <div id="flagBanner" class="flag-banner" style="display: none;">
+          <h3 id="flagBannerTitle">🚩 MUHTEMEL BAYRAKLAR TESPİT EDİLDİ!</h3>
+          <div id="flagList"></div>
+        </div>
+
+        <!-- CyberChef Otomatik Decode İstihbarat Banner -->
+        <div id="intelBanner" class="intel-banner" style="display: none;">
+          <h3 id="intelBannerTitle">💡 ÇÖZÜMLENEN GİZLİ VERİLER &amp; İSTİHBARAT (Mini CyberChef)</h3>
+          <div id="intelList"></div>
+        </div>
+
+        <!-- Boyut Onarımı Kartı (PNG IHDR / JPEG SOF) -->
+        <div id="fixedImgCard" class="card" style="display: none; border: 2px solid var(--accent-green);">
+          <div class="card-header">
+            <span id="fixedImgTitle" class="card-title" style="color: var(--accent-green);">🔧 Otomatik Boyut Onarımı</span>
+          </div>
+          <div style="text-align: center;">
+            <img id="fixedImgPreview" src="" style="max-width: 100%; max-height: 420px; border-radius: 8px; border: 1px solid var(--accent-green); cursor: zoom-in;" />
+          </div>
+        </div>
+
+        <!-- Sekmeler -->
+        <div class="tabs-nav">
+          <button class="tab-btn active" onclick="switchTab('pane-overview', this)">🚩 Özet &amp; İstihbarat</button>
+          <button class="tab-btn" onclick="switchTab('pane-bitplanes', this)">🖼️ Bit Düzlemleri (Stegsolve)</button>
+          <button class="tab-btn" onclick="switchTab('pane-extracted', this)">📁 Çıkarılan Dosyalar</button>
+          <button class="tab-btn" onclick="switchTab('pane-hex', this)">🔬 Hex &amp; Magic Bytes</button>
+          <button class="tab-btn" onclick="switchTab('pane-exif', this)">🏷️ Exif Metadata</button>
+          <button class="tab-btn" onclick="switchTab('pane-raw', this)">📜 Araç Raporları &amp; Log</button>
+        </div>
+
+        <!-- SEKME 1: ÖZET & İSTİHBARAT -->
+        <div id="pane-overview" class="tab-pane active">
+          <div class="card">
+            <div class="card-header">
+              <span class="card-title">📋 Bulunan Bayraklar (FOUND_FLAGS.txt)</span>
+              <button class="btn-secondary" onclick="copyElementText('foundFlagsPre')">📋 Tümünü Kopyala</button>
+            </div>
+            <pre id="foundFlagsPre" class="code-box"></pre>
+          </div>
+
+          <div id="iocCard" class="card" style="display: none;">
+            <div class="card-header">
+              <span class="card-title">🕸️ Strings &amp; IOC (URL, IP, E-Posta, Şüpheli Kelime) Bulguları</span>
+            </div>
+            <div id="iocContainer" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px;"></div>
+          </div>
+
+          <div id="spectrogramCard" class="card" style="display: none;">
+            <div class="card-header">
+              <span class="card-title">🎵 Ses Frekans Spektrogramı (Spectrogram)</span>
+            </div>
+            <div style="text-align: center;">
+              <img id="spectrogramImg" src="" style="max-width: 100%; border-radius: 8px; cursor: zoom-in;" />
+            </div>
+          </div>
+        </div>
+
+        <!-- SEKME 2: BİT DÜZLEMLERİ -->
+        <div id="pane-bitplanes" class="tab-pane">
+          <div class="card">
+            <div class="card-header">
+              <span class="card-title">🔍 Kanal ve Bit Düzlemi Gezgini (Tıkla-Büyüt &amp; Klavye Gezintisi)</span>
+              <button class="btn-secondary" onclick="openModalIndex(0)">⚡ Tam Ekran Stegsolve Modu</button>
+            </div>
+            <div class="filter-bar">
+              <button class="filter-pill active" onclick="filterBitPlanes('ALL', this)">Tümü</button>
+              <button class="filter-pill" onclick="filterBitPlanes('Red', this)">🔴 Red Kanalı</button>
+              <button class="filter-pill" onclick="filterBitPlanes('Green', this)">🟢 Green Kanalı</button>
+              <button class="filter-pill" onclick="filterBitPlanes('Blue', this)">🔵 Blue Kanalı</button>
+              <button class="filter-pill" onclick="filterBitPlanes('Alpha', this)">⚪ Alpha Kanalı</button>
+              <button class="filter-pill" onclick="filterBitPlanes('Bit 0', this)">🎯 LSB (Bit 0)</button>
+              <button class="filter-pill" onclick="filterBitPlanes('Invert', this)">🔄 Invert</button>
+            </div>
+            <div id="bitPlanesGallery" class="gallery-grid"></div>
+          </div>
+
+          <div id="gridImgCard" class="card" style="display: none;">
+            <div class="card-header">
+              <span class="card-title">📊 Birleşik Bit Düzlemleri Izgarası (BitPlanes_Grid.png)</span>
+            </div>
+            <div style="text-align: center;">
+              <img id="gridImgPreview" src="" style="max-width: 100%; border-radius: 8px; cursor: zoom-in; border: 1px solid var(--border-color);" />
+            </div>
+          </div>
+        </div>
+
+        <!-- SEKME 3: ÇIKARILAN DOSYALAR -->
+        <div id="pane-extracted" class="tab-pane">
+          <div class="card">
+            <div class="card-header">
+              <span class="card-title">🔓 Binwalk, Steghide, zsteg ve CyberChef ile Çıkarılan Dosyalar</span>
+            </div>
+            <div id="extractedFilesContainer"></div>
+          </div>
+        </div>
+
+        <!-- SEKME 4: HEX & MAGIC BYTES -->
+        <div id="pane-hex" class="tab-pane">
+          <div class="card">
+            <div class="card-header">
+              <span class="card-title">🔬 İnteraktif Hex &amp; Magic Bytes İnceleyici</span>
+              <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                <select id="hexTargetSelect" class="text-input" style="width: auto;" onchange="loadHexView(0)"></select>
+                <input type="text" id="hexOffsetInput" class="text-input" style="width: 140px;" placeholder="Offset (0x20713)" />
+                <button class="btn-secondary" onclick="jumpToInputOffset()">Git</button>
+                <button class="btn-secondary" onclick="stepHexOffset(-512)">◀ -512B</button>
+                <button class="btn-secondary" onclick="stepHexOffset(512)">+512B ▶</button>
+              </div>
+            </div>
+
+            <div style="margin-bottom: 8px; font-size: 12px; color: var(--text-muted);">
+              ⚡ <strong>Tespit Edilen Magic Bytes &amp; Binwalk İmzaları (Atlamak için tıklayın):</strong>
+            </div>
+            <div id="hexLandmarks" class="hex-landmarks"></div>
+
+            <div style="overflow-x: auto;">
+              <table class="hex-table">
+                <thead>
+                  <tr>
+                    <th>Offset (Hex)</th>
+                    <th>Offset (Dec)</th>
+                    <th>00 01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E 0F</th>
+                    <th>ASCII Karşılığı</th>
+                  </tr>
+                </thead>
+                <tbody id="hexTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- SEKME 5: EXIF METADATA -->
+        <div id="pane-exif" class="tab-pane">
+          <div class="card">
+            <div class="card-header">
+              <span class="card-title">🏷️ ExifTool Metadata Tablosu</span>
+              <input type="text" id="exifSearchInput" class="text-input" style="width: 260px;" placeholder="Metadata ara (GPS, Height, Author...)" oninput="filterExifTable()" />
+            </div>
+            <div style="overflow-x: auto;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th style="width: 35%;">Etiket (Tag)</th>
+                    <th>Değer (Value)</th>
+                  </tr>
+                </thead>
+                <tbody id="exifTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- SEKME 6: HAM ARAÇ RAPORLARI -->
+        <div id="pane-raw" class="tab-pane">
+          <div class="card">
+            <div class="card-header">
+              <span class="card-title">📜 Ham Araç Çıktıları ve Motor Konsol Logu</span>
+              <div id="rawReportButtons" style="display: flex; gap: 6px; flex-wrap: wrap;"></div>
+            </div>
+            <pre id="rawReportContent" class="code-box">Bir rapor seçin...</pre>
+          </div>
+        </div>
+
+      </div>
+
+    </main>
+
+  </div>
+
+  <!-- Tam Ekran Stegsolve Görsel & Bit-Plane Gezgini Modalı -->
+  <div id="imageModal" class="modal">
+    <div class="modal-header">
+      <div style="display: flex; align-items: center; gap: 12px;">
+        <span id="modalTitle" style="font-family: var(--font-mono); font-weight: 700; color: #fff;">Görsel</span>
+        <span id="modalCounter" class="demo-badge">1 / 1</span>
+      </div>
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <button class="btn-secondary" onclick="zoomStep(-0.25)">🔍 -</button>
+        <span id="zoomLevel" style="font-family: var(--font-mono); font-size: 12px; min-width: 48px; text-align: center; color: var(--accent-cyan);">100%</span>
+        <button class="btn-secondary" onclick="zoomStep(0.25)">🔍 +</button>
+        <button class="btn-secondary" onclick="resetZoom()">🎯 1:1</button>
+        <button id="btnPixelated" class="btn-secondary" onclick="togglePixelated()">👾 Piksel Modu: AÇIK</button>
+        <button class="btn-secondary" style="background: var(--accent-red); color: #fff; border-color: var(--accent-red);" onclick="closeModal()">✕ Kapat</button>
+      </div>
+    </div>
+
+    <div class="modal-body">
+      <button class="modal-nav-btn prev" onclick="prevImage(event)">❮</button>
+      <div id="modalViewport" class="modal-viewport">
+        <img id="modalImg" src="" draggable="false" />
+      </div>
+      <button class="modal-nav-btn next" onclick="nextImage(event)">❯</button>
+    </div>
+
+    <div class="modal-footer">
+      <div>
+        <span class="kbd">◀ Sol Ok / A</span> Önceki Bit &nbsp;|&nbsp;
+        <span class="kbd">▶ Sağ Ok / D</span> Sonraki Bit &nbsp;|&nbsp;
+        <span class="kbd">▲ / ▼ / Fare Tekerleği</span> 15x Zoom &nbsp;|&nbsp;
+        <span class="kbd">Çift Tık</span> 3x Hızlı Zoom &nbsp;|&nbsp;
+        <span class="kbd">Sürükle</span> Kaydır (Pan) &nbsp;|&nbsp;
+        <span class="kbd">P</span> Piksel Keskinliği &nbsp;|&nbsp;
+        <span class="kbd">R</span> Sıfırla &nbsp;|&nbsp;
+        <span class="kbd">ESC</span> Kapat
+      </div>
+      <div style="color: var(--accent-green); font-family: var(--font-mono);">
+        ⚡ Stegsolve Canlı Bit Düzlemi Gezgini
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

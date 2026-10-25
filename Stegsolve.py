@@ -19,6 +19,10 @@ import html
 import string
 import json
 from typing import Optional, List, Dict, Set, Any
+try:
+    from PIL import Image
+except ImportError:
+    Image = None
 
 class StegoAnalyzer:
     def __init__(self, file_path: str, output_dir: Optional[str] = None, save_separate: bool = True,
@@ -33,6 +37,9 @@ class StegoAnalyzer:
         self.file_hash = self._calculate_sha256()
         self.extracted_files_meta: List[Dict[str, Any]] = []
         self.decoded_findings: List[Dict[str, Any]] = []
+        self.binwalk_signatures: List[Dict[str, Any]] = []
+        self.exif_entries: List[Dict[str, str]] = []
+        self.strings_findings: Dict[str, List[str]] = {}
         
         if output_dir is None:
             base_name = os.path.splitext(os.path.basename(file_path))[0]
@@ -546,6 +553,13 @@ class StegoAnalyzer:
             with open(report_path, "w") as f:
                 f.write(result.stdout)
             
+            self.exif_entries = []
+            for line in result.stdout.splitlines():
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    if k.strip():
+                        self.exif_entries.append({"key": k.strip(), "value": v.strip()})
+
             # Exif içinde flag ara
             self._search_flags_in_text("Metadata", result.stdout)
         except FileNotFoundError:
@@ -638,17 +652,12 @@ class StegoAnalyzer:
                         xf.write(f"<!-- XML Block {i+1} -->\n{block}\n\n")
                 print(f"[+] Strings: {len(xml_blocks)} adet devasa XML bloğu tespit edildi ve 'extracted_metadata.xml' dosyasına kaydedildi.")
 
-            # Raporlama ve Alert
-            has_found_items = any(items for items in found_items.values())
-            if has_found_items:
-                with open(os.path.join(self.output_dir, "FOUND_FLAGS.txt"), "a") as f:
-                    for category, items in found_items.items():
-                        if items:
-                            sample = list(items)[:3]
-                            print(f"[!] Strings Analizi: {len(items)} adet '{category}' bulundu! Örn: {sample}")
-                            f.write(f"\n--- Strings ({category}) ---\n")
-                            for item in items:
-                                f.write(f"{item}\n")
+            # Raporlama ve Alert (Strings bulguları strings_report.txt ve IOC sekmesinde tutulur)
+            self.strings_findings = {k: sorted(list(v)) for k, v in found_items.items() if v}
+            for category, items in self.strings_findings.items():
+                if items:
+                    sample = list(items)[:3]
+                    print(f"[!] Strings Analizi: {len(items)} adet '{category}' tespit edildi. Örn: {sample}")
                             
         except Exception as e:
             print(f"[-] Strings analizi hatası: {e}")
@@ -697,15 +706,14 @@ class StegoAnalyzer:
             '-..-.': '/', '-....-': '-', '---...': ':', '.--.-.': '@'
         }
 
-        # Taranacak satır ve sütunlar:
+        # Taranacak satır ve sütunlar (NumPy ile hızlı piksel çıkarımı):
+        arr = (np.array(im)[:, :, 0] > 128).astype(np.uint8)
         lines_to_test = []
         for y in list(range(min(15, height))) + list(range(max(0, height - 15), height)):
-            row = [1 if im.getpixel((x, y))[0] > 128 else 0 for x in range(width)]
-            lines_to_test.append((f"Satır {y}", row))
+            lines_to_test.append((f"Satır {y}", arr[y, :].tolist()))
 
         for x in list(range(min(15, width))) + list(range(max(0, width - 15), width)):
-            col = [1 if im.getpixel((x, y))[0] > 128 else 0 for y in range(height)]
-            lines_to_test.append((f"Sütun {x}", col))
+            lines_to_test.append((f"Sütun {x}", arr[:, x].tolist()))
 
         found_morse = []
         for label, bits in lines_to_test:
@@ -773,6 +781,22 @@ class StegoAnalyzer:
                         words.append("".join(curr_word))
 
                     decoded_msg = " ".join(words).strip()
+                    clean_letters = "".join(words).replace("?", "").strip()
+                    if len(clean_letters) < 6:
+                        continue
+                    if len(set(clean_letters)) < 3:
+                        continue
+                    # Rastgele piksel kenar desenleri genelde sadece '.' (E) ve '-' (T) dizisi üretir
+                    te_ratio = sum(1 for c in clean_letters if c in ('T', 'E')) / len(clean_letters)
+                    if te_ratio > 0.5 and len(clean_letters) < 15:
+                        continue
+
+                    # CTF bayrak kalıbı veya sözlük/anlamlı metin kontrolü
+                    has_flag = bool(self.flag_pattern.search(decoded_msg))
+                    is_meaningful = self._is_meaningful_text(decoded_msg)
+                    if not (has_flag or is_meaningful):
+                        continue
+
                     if total_chars >= 4 and (valid_chars / total_chars) >= 0.75:
                         cand = f"{label} (Polarite {sig_val}): {decoded_msg}"
                         if cand not in found_morse:
@@ -805,6 +829,16 @@ class StegoAnalyzer:
         height, width = img.shape[:2]
         header_height = 40
         base_name = os.path.splitext(os.path.basename(image_path))[0]
+
+        # Grid önizlemesi için hücre genişliğini sınırla (dev görsellerde RAM & disk optimizasyonu)
+        grid_scale = 1.0
+        if width > 800:
+            grid_scale = 400.0 / width
+        grid_w = max(100, int(width * grid_scale))
+        grid_h = max(100, int(height * grid_scale))
+        scaled_header_h = max(24, int(header_height * (0.6 if grid_scale < 0.6 else 1.0)))
+        font_scale = 0.5 if grid_scale < 0.6 else 0.8
+        font_thick = 1 if grid_scale < 0.6 else 2
 
         for color_name, channel_matrix in channels.items():
             row_images = []
@@ -846,12 +880,18 @@ class StegoAnalyzer:
                 # 3 kanallı BGR'a çevir
                 colored_plane = cv2.cvtColor(img_data, cv2.COLOR_GRAY2BGR)
                 
+                # Grid hücresi için ölçeklendir
+                if grid_scale < 1.0:
+                    colored_plane_small = cv2.resize(colored_plane, (grid_w, grid_h), interpolation=cv2.INTER_AREA)
+                else:
+                    colored_plane_small = colored_plane
+
                 # Etiket için siyah başlık alanı oluştur
-                header = np.zeros((header_height, width, 3), dtype=np.uint8)
-                cv2.putText(header, title, (10, 28), cv2.FONT_HERSHEY_SIMPLEX, 1, color_bgr, 2)
+                header = np.zeros((scaled_header_h, grid_w, 3), dtype=np.uint8)
+                cv2.putText(header, title, (6, scaled_header_h - 6), cv2.FONT_HERSHEY_SIMPLEX, font_scale, color_bgr, font_thick)
                 
                 # Başlık ve görseli dikey olarak birleştir
-                panel = np.vstack((header, colored_plane))
+                panel = np.vstack((header, colored_plane_small))
                 row_images.append(panel)
             
             # Satırı yatay olarak birleştir
@@ -878,11 +918,18 @@ class StegoAnalyzer:
             
             lines = result.stdout.split('\n')
             signatures = []
+            self.binwalk_signatures = []
             
             for line in lines:
                 # Binwalk çıktıları ondalık (decimal) offset ile başlar. Örn: '0             0x0             JPEG...'
-                if re.match(r'^\d+\s+0x[0-9A-Fa-f]+\s+', line):
+                m = re.match(r'^(\d+)\s+(0x[0-9A-Fa-f]+)\s+(.+)$', line.strip())
+                if m:
                     signatures.append(line.strip())
+                    self.binwalk_signatures.append({
+                        'decimal': int(m.group(1)),
+                        'hex': m.group(2),
+                        'description': m.group(3).strip()
+                    })
             
             if len(signatures) > 1:
                 print(f"[!!!] DİKKAT: Binwalk dosya içinde BEKLENMEYEN VERİ FORMATLARI tespit etti!")
@@ -894,8 +941,11 @@ class StegoAnalyzer:
                 # Dosyaları çıkart
                 extract_dir = os.path.join(self.output_dir, "extracted")
                 print(f"[+] Gömülü dosyalar '{extract_dir}' klasörüne çıkartılıyor...")
-                subprocess.run(['binwalk', '-e', '-C', extract_dir, self.file_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                ext_proc = subprocess.run(['binwalk', '--run-as=root', '-e', '-C', extract_dir, self.file_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if ext_proc.returncode != 0:
+                    subprocess.run(['binwalk', '-e', '-C', extract_dir, self.file_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 print(f"[+] Çıkartma işlemi tamamlandı. Çıkan dosyaları '{extract_dir}' içinde inceleyebilirsiniz.")
+                self._inspect_extracted_files(extract_dir, "Binwalk")
                 
             elif len(signatures) == 1:
                 print("[+] Binwalk: Gömülü ek veri bulunamadı (Sadece orijinal dosya imzası).")
@@ -968,6 +1018,8 @@ class StegoAnalyzer:
                             with open(out_file, "wb") as pf:
                                 pf.write(ext_res.stdout)
                             print(f"[+] zsteg: '{channel}' kanalı ham verisi çıkarıldı: {out_file}")
+                if os.path.exists(extracted_dir):
+                    self._inspect_extracted_files(extracted_dir, "zsteg")
             else:
                 print("[+] zsteg: Belirgin bir gizli metin veya dosya imzası yakalanamadı.")
 
@@ -978,60 +1030,81 @@ class StegoAnalyzer:
         """Çıkartılan dosyaları listeler, boyutlarını gösterir, önizlemelerini ve içeriklerini kaydeder."""
         if not os.path.exists(extract_dir):
             return
-        files = [os.path.join(extract_dir, f) for f in os.listdir(extract_dir) if os.path.isfile(os.path.join(extract_dir, f))]
+        files = []
+        for root, _, fnames in os.walk(extract_dir):
+            for fn in fnames:
+                fp = os.path.join(root, fn)
+                if os.path.isfile(fp):
+                    files.append(fp)
         if not files:
             return
         
         print(f"[+] Çıkarılan Dosyalar ({source_tag}):")
-        with open(os.path.join(self.output_dir, "FOUND_FLAGS.txt"), "a", encoding="utf-8") as flag_file:
-            flag_file.write(f"\n--- {source_tag} Çıkarılan Dosyalar ---\n")
-            for fpath in files:
-                fname = os.path.basename(fpath)
-                fsize = os.path.getsize(fpath)
-                rel_path = os.path.relpath(fpath, self.output_dir)
-                print(f"      -> {fname} ({fsize} byte)")
-                flag_file.write(f"Dosya: {fname} ({fsize} byte)\n")
-                
-                content_text = None
-                clean_lines = []
-                try:
-                    with open(fpath, "rb") as f:
-                        raw_data = f.read(65536)
-                    try:
-                        content_text = raw_data.decode('utf-8')
-                    except UnicodeDecodeError:
+        for fpath in files:
+            fname = os.path.basename(fpath)
+            fsize = os.path.getsize(fpath)
+            rel_path = os.path.relpath(fpath, self.output_dir).replace('\\', '/')
+            ext_low = os.path.splitext(fname)[1].lower()
+            is_image = ext_low in ['.png', '.jpg', '.jpeg', '.bmp', '.gif', '.webp']
+            is_binary_archive = ext_low in ['.zip', '.rar', '.7z', '.tar', '.gz', '.elf', '.exe', '.pdf']
+            print(f"      -> {fname} ({fsize} byte)")
+            
+            content_text = None
+            clean_lines = []
+            ocr_text = None
+            try:
+                with open(fpath, "rb") as f:
+                    raw_data = f.read(65536)
+
+                # Binary içerisindeki okunabilir ASCII dizilerinde her zaman flag ara
+                ascii_strings = b"\n".join(re.findall(b'[ -~]{5,}', raw_data)).decode('latin-1', errors='ignore')
+                if ascii_strings:
+                    self._search_flags_in_text(f"{source_tag} -> {fname}", ascii_strings)
+
+                # Eğer çıkarılan dosya bir görsel ise (örn. flag.png) OCR ile metin/bayrak oku
+                if is_image:
+                    tesseract_bin = self._find_executable('tesseract')
+                    if tesseract_bin:
                         try:
-                            content_text = raw_data.decode('latin-1')
+                            ocr_res = subprocess.run([tesseract_bin, fpath, 'stdout', '--psm', '6'],
+                                                     capture_output=True, text=True, errors="ignore")
+                            if ocr_res.stdout and ocr_res.stdout.strip():
+                                ocr_text = ocr_res.stdout.strip()
+                                self._search_flags_in_text(f"{source_tag} Görsel OCR ({fname})", ocr_text)
                         except Exception:
-                            content_text = None
+                            pass
 
-                    if content_text:
-                        self._search_flags_in_text(f"{source_tag} -> {fname}", content_text)
-                        clean_lines = [l.strip() for l in content_text.splitlines() if l.strip()]
-                        if clean_lines:
-                            preview = clean_lines[0][:150]
-                            print(f"         İçerik: {preview}")
-                            flag_file.write(f"   İçerik: {preview}\n")
-                            if len(clean_lines) <= 20 and fsize <= 4096:
-                                flag_file.write("   Dosya İçeriği:\n")
-                                for cl in clean_lines:
-                                    flag_file.write(f"      {cl}\n")
+                if not is_image and not is_binary_archive and b'\x00' not in raw_data[:1024]:
+                    try:
+                        cand_text = raw_data.decode('utf-8')
+                    except UnicodeDecodeError:
+                        cand_text = None
+                    if cand_text and self._is_meaningful_text(cand_text):
+                        content_text = cand_text
 
-                    existing_entry = next((item for item in self.extracted_files_meta if item['path'] == fpath), None)
-                    if not existing_entry:
-                        self.extracted_files_meta.append({
-                            'filename': fname,
-                            'path': fpath,
-                            'relpath': rel_path,
-                            'size': fsize,
-                            'source': source_tag,
-                            'is_text': bool(content_text),
-                            'content': content_text[:8192] if content_text else None,
-                            'preview': clean_lines[0][:150] if clean_lines else None,
-                            'decoded_info': None
-                        })
-                except Exception:
-                    pass
+                if content_text:
+                    self._search_flags_in_text(f"{source_tag} -> {fname}", content_text)
+                    clean_lines = [l.strip() for l in content_text.splitlines() if l.strip()]
+                    if clean_lines:
+                        preview = clean_lines[0][:150]
+                        print(f"         İçerik: {preview}")
+
+                existing_entry = next((item for item in self.extracted_files_meta if item['path'] == fpath), None)
+                if not existing_entry:
+                    self.extracted_files_meta.append({
+                        'filename': fname,
+                        'path': fpath,
+                        'relpath': rel_path,
+                        'size': fsize,
+                        'source': source_tag,
+                        'is_image': is_image,
+                        'is_text': bool(content_text),
+                        'content': content_text[:8192] if content_text else (f"[OCR Metni]: {ocr_text}" if ocr_text else None),
+                        'preview': clean_lines[0][:150] if clean_lines else (ocr_text[:150] if ocr_text else None),
+                        'decoded_info': None
+                    })
+            except Exception:
+                pass
 
     def run_steghide(self) -> None:
         """Steghide ile JPEG, BMP ve WAV/AU dosyalarında gömülü veri analizi ve çıkartma yapar."""
@@ -1051,44 +1124,43 @@ class StegoAnalyzer:
         reports = []
 
         passwords_to_try = []
-        if self.passphrase is not None:
-            passwords_to_try.append(self.passphrase)
+        if self.passphrase is not None and self.passphrase.strip():
+            passwords_to_try.append(self.passphrase.strip())
         if "" not in passwords_to_try:
             passwords_to_try.append("")
 
         # 🧠 Akıllı Parola Avcısı: Dosya adı, Exif etiketleri ve popüler CTF parolaları
         base_no_ext = os.path.splitext(os.path.basename(self.file_path))[0]
-        words = re.findall(r'[A-Za-z0-9]+', base_no_ext)
-        candidates = [base_no_ext, base_no_ext.lower(), base_no_ext.upper()]
-        for w in words:
-            if len(w) >= 3:
-                candidates.extend([w, w.lower(), w.upper(), w.capitalize()])
-        if len(words) > 1:
-            joined = "".join(words)
-            candidates.extend([joined, joined.lower(), joined.upper(), joined.capitalize()])
+        smart_candidates = [base_no_ext]
+        for w in re.findall(r'[A-Za-z0-9]{3,}', base_no_ext):
+            if w.lower() not in [c.lower() for c in smart_candidates]:
+                smart_candidates.append(w)
 
-        # Exif metadata'dan kelimeler topla
+        # Exif metadata: SADECE insan eliyle yazılmış anlamlı etiketleri (Comment, Description, Title, Author) tara!
         exif_report_path = os.path.join(self.output_dir, "exif_report.txt")
         if os.path.exists(exif_report_path):
             try:
+                human_tags = ('comment', 'description', 'title', 'subject', 'artist', 'author', 'creator', 'note', 'usercomment', 'xpcomment')
                 with open(exif_report_path, "r", encoding="utf-8", errors="ignore") as ef:
                     for line in ef:
                         if ":" in line:
-                            val = line.split(":", 1)[1].strip()
-                            if 3 <= len(val) <= 40:
-                                candidates.append(val)
-                                for vw in re.findall(r'[A-Za-z0-9]+', val):
-                                    if len(vw) >= 3:
-                                        candidates.extend([vw, vw.lower(), vw.upper(), vw.capitalize()])
+                            tag_name, tag_val = line.split(":", 1)
+                            tag_name_clean = tag_name.strip().lower()
+                            if any(ht in tag_name_clean for ht in human_tags):
+                                val_clean = tag_val.strip()
+                                if 3 <= len(val_clean) <= 40:
+                                    smart_candidates.append(val_clean)
+                                    for vw in re.findall(r'[A-Za-z0-9]{3,20}', val_clean):
+                                        smart_candidates.append(vw)
             except Exception:
                 pass
 
-        # Standart CTF parolaları
-        common_ctf = ["password", "123456", "admin", "stego", "flag", "ctf", "secret", "hidden", "root", "toor"]
-        candidates.extend(common_ctf)
+        # Standart popüler CTF parolaları (en sık rastlananlar)
+        common_ctf = ["password", "123456", "admin", "secret", "flag", "stego"]
+        smart_candidates.extend(common_ctf)
 
-        for c in candidates:
-            if c and c not in passwords_to_try:
+        for c in smart_candidates:
+            if c and c not in passwords_to_try and len(passwords_to_try) < 12:
                 passwords_to_try.append(c)
 
         abs_file_path = os.path.abspath(self.file_path)
@@ -1135,26 +1207,20 @@ class StegoAnalyzer:
         for p in passwords_to_try:
             pass_label = "BOŞ (\"\")" if p == "" else f"'{p}'"
             try:
-                info_cmd = [steghide_bin, 'info', abs_file_path, '-p', p]
-                info_res = subprocess.run(info_cmd, capture_output=True, text=True, errors="replace")
-                
                 extract_cmd = [steghide_bin, 'extract', '-sf', abs_file_path, '-p', p, '-f']
                 ext_res = subprocess.run(extract_cmd, cwd=extract_dir, capture_output=True, text=True, errors="replace")
-                
-                combined_out = f"Parola: {pass_label}\nInfo:\n{info_res.stdout}\n{info_res.stderr}\nExtract:\n{ext_res.stdout}\n{ext_res.stderr}"
-                reports.append(combined_out)
 
                 # Extraneous bytes uyarısı varsa anında tespit et
-                for stderr_out in [info_res.stderr, ext_res.stderr]:
-                    if "extraneous bytes before marker" in stderr_out:
-                        m = re.search(r'(\d+)\s+extraneous bytes before marker\s+(0x[0-9a-fA-F]+)', stderr_out)
-                        if m:
-                            print(f"\n[!] Steghide uyarısı: {m.group(1)} extraneous bytes before marker {m.group(2)}!")
+                if "extraneous bytes before marker" in ext_res.stderr:
+                    m = re.search(r'(\d+)\s+extraneous bytes before marker\s+(0x[0-9a-fA-F]+)', ext_res.stderr)
+                    if m:
+                        print(f"\n[!] Steghide uyarısı: {m.group(1)} extraneous bytes before marker {m.group(2)}!")
 
                 if ext_res.returncode == 0 or "wrote extracted data to" in ext_res.stdout.lower() or "wrote extracted data to" in ext_res.stderr.lower():
                     print(f"\n[!!!] STEGHIDE BAŞARILI! Gömülü veri başarıyla çıkartıldı! (Kullanılan Parola: {pass_label})")
                     extracted_any = True
-                    self._search_flags_in_text("Steghide", ext_res.stdout + " " + info_res.stdout)
+                    reports.append(f"Parola: {pass_label}\nExtract:\n{ext_res.stdout}\n{ext_res.stderr}")
+                    self._search_flags_in_text("Steghide", ext_res.stdout + " " + ext_res.stderr)
                     self._inspect_extracted_files(extract_dir, f"Steghide (Parola: {pass_label})")
                     break
 
@@ -1169,20 +1235,50 @@ class StegoAnalyzer:
             f.write("\n\n".join(reports))
 
     def _is_meaningful_text(self, txt: str) -> bool:
-        """Metnin okunabilir, anlamlı bir metin veya URL olup olmadığını denetler (gürültüyü eler)."""
-        if not txt or len(txt.strip()) < 4:
+        """Metnin okunabilir, anlamlı bir insan dili metni, bayrak veya URL/IP olup olmadığını denetler (gürültüyü eler)."""
+        if not txt:
             return False
-        printable_chars = set(string.printable)
-        total_len = len(txt)
-        printable_count = sum(1 for c in txt if c in printable_chars and c not in '\x0b\x0c')
-        if printable_count / total_len < 0.90:
+        t = txt.strip()
+        if len(t) < 6:
             return False
-        alnum_count = sum(1 for c in txt if c.isalnum())
-        if alnum_count < 3:
+
+        # CTF bayrak formatı içeriyorsa kesinlikle anlamlıdır
+        if self.flag_pattern.search(t):
+            return True
+
+        # Geçerli URL veya Email içeriyorsa anlamlıdır
+        if re.search(r'https?://[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}', t) or re.search(r'[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+', t):
+            return True
+
+        # Okunabilir karakter oranı kontrolü
+        printable_chars = set(string.ascii_letters + string.digits + string.punctuation + " \t\r\n")
+        if sum(1 for c in t if c in printable_chars) / len(t) < 0.95:
             return False
-        if len(set(txt)) <= 2 and len(txt) > 8:
+
+        # Yalnızca harflerden oluşan kelimeleri ayıkla
+        words = [w.lower() for w in re.findall(r'[a-zA-Z]{3,}', t)]
+        if not words:
             return False
-        return True
+
+        # Sözlük kontrolü (en güvenilir gürültü filtresi)
+        if self.dictionary:
+            valid_words = [w for w in words if w in self.dictionary]
+            # En az 2 geçerli sözlük kelimesi bulunmalı ve kelimelerin en az %50'si sözlükte olmalı
+            if len(valid_words) >= 2 and (len(valid_words) / len(words)) >= 0.5:
+                return True
+            # Tek bir uzun kelimeyse (en az 7 karakter) ve tam sözlük eşleşmesi varsa
+            if len(words) == 1 and len(words[0]) >= 7 and words[0] in self.dictionary:
+                return True
+            return False
+        else:
+            # Sözlük yüklenememişse: Kelimeler arasında boşluk olmalı, en az 14 karakter ve sesli harf oranı dengeli olmalı
+            tokens = t.split()
+            if len(tokens) >= 3 and len(t) >= 14:
+                all_chars = "".join(words)
+                vowels = sum(1 for c in all_chars if c in 'aeiou')
+                if len(all_chars) >= 8 and (vowels / len(all_chars)) >= 0.20:
+                    return True
+            return False
 
     def run_decode_wizard(self) -> None:
         """Strings, metadata ve çıkartılan tüm dosyalar üzerinde otomatik Base64, Base32, Hex, ROT13, URL ve Ters Çevirme dener."""
@@ -1190,6 +1286,12 @@ class StegoAnalyzer:
         
         candidates: List[tuple] = []  # (source, string_candidate)
         seen_candidates: Set[str] = set()
+
+        url_regex = re.compile(r'https?://[^\s<>\"\'\)]+|ftp://[^\s<>\"\'\)]+')
+        b64_pattern = re.compile(r'^[A-Za-z0-9+/]{4,}={0,2}$')
+        b32_pattern = re.compile(r'^[A-Z2-7]{8,}={0,6}$', re.IGNORECASE)
+        hex_pattern = re.compile(r'^[0-9a-fA-F]{6,}$')
+        binary_pattern = re.compile(r'^(?:[01]{8}\s*)+$')
 
         def add_candidate(src: str, text: str):
             t = text.strip()
@@ -1211,14 +1313,26 @@ class StegoAnalyzer:
                 for hex_match in re.findall(r'[0-9a-fA-F]{16,}', cnt):
                     add_candidate(source, hex_match)
 
-        # 2. strings_report.txt tara
+        # 2. strings_report.txt tara: Yalnızca gerçek potansiyele sahip dizgileri aday yap!
+        # Rastgele 4-8 karakterlik ikili JPEG artıklarını (örn. STIKer, T1Fyea) kesinlikle aday yapma!
         strings_report = os.path.join(self.output_dir, "strings_report.txt")
         if os.path.exists(strings_report):
             try:
                 with open(strings_report, "r", encoding="utf-8", errors="ignore") as f:
                     for line in f:
                         w = line.strip()
-                        if 6 <= len(w) <= 2000 and " " not in w:
+                        if not w:
+                            continue
+                        # A) Base64 veya Base32 formatında uzun veya paddingli diziler (en az 16 karakter)
+                        if len(w) >= 16 and (b64_pattern.match(w) or b32_pattern.match(w)):
+                            add_candidate("strings", w)
+                        elif len(w) >= 12 and (w.endswith("==") or w.endswith("=")):
+                            add_candidate("strings", w)
+                        # B) Hex dizileri (en az 16 karakter / 8 byte)
+                        elif len(w) >= 16 and hex_pattern.match(w) and len(w) % 2 == 0:
+                            add_candidate("strings", w)
+                        # C) CTF flag yapısına benzeyen ({ ve } içeren) diziler
+                        elif "{" in w and "}" in w and len(w) >= 8:
                             add_candidate("strings", w)
             except Exception:
                 pass
@@ -1236,12 +1350,6 @@ class StegoAnalyzer:
 
         decoded_findings = []
         decoded_files_dir = os.path.join(self.output_dir, "decoded_files")
-
-        url_regex = re.compile(r'https?://[^\s<>\"\'\)]+|ftp://[^\s<>\"\'\)]+')
-        b64_pattern = re.compile(r'^[A-Za-z0-9+/]{4,}={0,2}$')
-        b32_pattern = re.compile(r'^[A-Z2-7]{8,}={0,6}$', re.IGNORECASE)
-        hex_pattern = re.compile(r'^[0-9a-fA-F]{6,}$')
-        binary_pattern = re.compile(r'^(?:[01]{8}\s*)+$')
 
         def record_finding(source: str, method: str, original: str, raw_bytes: bytes, decoded_text: Optional[str]) -> bool:
             # 1. Dosya Başlığı / Magic Byte Kontrolü (Carve)
@@ -1322,8 +1430,8 @@ class StegoAnalyzer:
             if is_ignored_schema(item):
                 continue
 
-            # A. Base64 Denemesi
-            if b64_pattern.match(item) and len(item) >= 4:
+            # A. Base64 Denemesi (Rastgele 4-8 karakterlik gürültüyü ele, en az 12 karakter veya padding şartı)
+            if b64_pattern.match(item) and (len(item) >= 16 or (len(item) >= 8 and (item.endswith('=') or item.endswith('==')))):
                 padded = item + '=' * ((4 - len(item) % 4) % 4)
                 try:
                     raw = base64.b64decode(padded)
@@ -1380,19 +1488,18 @@ class StegoAnalyzer:
                     pass
 
             # F. ROT13 & Reverse (Yalnızca potansiyel flag, anahtar veya şifreli metin içerenler)
-            if ("{" in item and "}" in item) or any(k in item.lower() for k in ["ctf", "flag", "key", "pass"]):
+            known_flag_kws = ["flag", "ctf", "sibervatan", "stm", "ssuc", "htb", "thm", "pico", "password", "secret", "token", "http://", "https://"]
+            if (("{" in item and "}" in item) or any(k in item.lower() for k in ["ctf", "flag", "key", "pass"])) and not item.startswith("[OCR Metni]:"):
                 try:
                     rot13 = codecs.decode(item, 'rot_13')
-                    rot_flags = self.flag_pattern.findall(rot13)
-                    if rot_flags or any(kw in rot13.lower() for kw in ["flag", "ctf", "stm", "password", "secret", "token", "http://", "https://"]):
+                    if any(kw in rot13.lower() for kw in known_flag_kws):
                         record_finding(source, "ROT13", item, b"", rot13)
                 except Exception:
                     pass
 
                 try:
                     rev = item[::-1]
-                    rev_flags = self.flag_pattern.findall(rev)
-                    if rev_flags or any(kw in rev.lower() for kw in ["flag", "ctf", "stm", "password", "secret", "token", "http://", "https://"]):
+                    if any(kw in rev.lower() for kw in known_flag_kws):
                         record_finding(source, "Reverse", item, b"", rev)
                 except Exception:
                     pass
@@ -1400,28 +1507,22 @@ class StegoAnalyzer:
         self.decoded_findings = decoded_findings
 
         if decoded_findings:
-            print(f"\n[!!!] Decode Sihirbazı: {len(decoded_findings)} adet veri başarıyla çözümlendi!")
-            with open(os.path.join(self.output_dir, "FOUND_FLAGS.txt"), "a", encoding="utf-8") as fl_f:
-                fl_f.write("\n--- Decode Sihirbazı (CyberChef) Bulguları ---\n")
-                for df in decoded_findings:
-                    m = df['method']
-                    src = df['source']
-                    orig = df['original']
-                    dec = df['decoded']
-                    ftype = df['finding_type']
-                    print(f"      -> [{m}] ({src}):")
-                    print(f"         Orijinal : {orig[:80]}")
-                    print(f"         Çözümlenen ({ftype}): {dec[:100]}")
-                    fl_f.write(f"[{m}] Kaynak: {src}\n")
-                    fl_f.write(f"Orijinal : {orig}\n")
-                    fl_f.write(f"Çözümlenen ({ftype}): {dec}\n\n")
-
+            print(f"[+] Decode Sihirbazı: {len(decoded_findings)} adet veri çözümlendi.")
             with open(os.path.join(self.output_dir, "cyberchef_report.txt"), "w", encoding="utf-8") as cf_f:
                 for df in decoded_findings:
                     cf_f.write(f"=== {df['method']} Analizi ({df['source']}) ===\n")
                     cf_f.write(f"Orijinal Metin   : {df['original']}\n")
                     cf_f.write(f"Bulgu Tipi       : {df['finding_type']}\n")
                     cf_f.write(f"Çözümlenen Sonuç : {df['decoded']}\n\n")
+
+            # FOUND_FLAGS.txt içine YALNIZCA içinde gerçek bayrak bulunanlar yazılır!
+            flag_findings = [df for df in decoded_findings if df.get('flags')]
+            if flag_findings:
+                with open(os.path.join(self.output_dir, "FOUND_FLAGS.txt"), "a", encoding="utf-8") as fl_f:
+                    fl_f.write("\n--- Decode Sihirbazı ile Bulunan Bayraklar ---\n")
+                    for df in flag_findings:
+                        fl_f.write(f"[{df['method']}] Kaynak: {df['source']} -> {df['flags']}\n")
+                        fl_f.write(f"Çözümlenen: {df['decoded']}\n\n")
         else:
             print("[+] Decode Sihirbazı: Belirgin Base64/Hex/ROT13 bayrağı veya anlamlı metin bulunamadı.")
 
@@ -1484,6 +1585,9 @@ class StegoAnalyzer:
             gallery_images.append({'title': f'Düzeltilmiş Görsel ({fixed_img[1]})', 'src': fixed_img[0]})
         if spec_img:
             gallery_images.append({'title': 'Frekans Spektrogramı (Spectrogram)', 'src': spec_img})
+        for meta in self.extracted_files_meta:
+            if meta.get('is_image'):
+                gallery_images.append({'title': f"Çıkarılan Görsel: {meta['filename']} ({meta['source']})", 'src': meta['relpath']})
         for label, rel_p in bit_plane_files:
             gallery_images.append({'title': label, 'src': rel_p})
         gallery_json = json.dumps(gallery_images)
@@ -1767,14 +1871,15 @@ class StegoAnalyzer:
   </div>
 """
 
-        # Çözümlenen Gizli Veriler & İstihbarat Bildirimi (CyberChef)
-        if self.decoded_findings:
+        # Çözümlenen Gizli Veriler & İstihbarat Bildirimi (Yalnızca Bayrak, URL veya Çıkarılan Dosya)
+        high_val_intel = [df for df in self.decoded_findings if df.get('flags') or df.get('urls') or df.get('finding_type') == 'Dosya']
+        if high_val_intel:
             html_content += f"""
   <div class="intel-banner">
-    <h2>💡 ÇÖZÜMLENEN GİZLİ VERİLER & İSTİHBARAT (CyberChef - {len(self.decoded_findings)} adet)</h2>
+    <h2>💡 ÇÖZÜMLENEN GİZLİ VERİLER & İSTİHBARAT (CyberChef - {len(high_val_intel)} adet)</h2>
     <div class="intel-list">
 """
-            for df in self.decoded_findings:
+            for df in high_val_intel:
                 m = df['method']
                 src = df['source']
                 orig = df['original']
@@ -1828,8 +1933,8 @@ class StegoAnalyzer:
         html_content += f"""
   <div id="tab-summary" class="tab-content active">
     <div class="card">
-      <h3>📋 FOUND_FLAGS.txt Özeti</h3>
-      <pre>{html.escape(raw_flags_text) if raw_flags_text else "Herhangi bir kritik bayrak eşleşmesi bulunamadı."}</pre>
+      <h3>📋 Bulunan Bayraklar (FOUND_FLAGS.txt)</h3>
+      <pre>{html.escape(raw_flags_text) if raw_flags_text.strip() else "Bu analizde herhangi bir CTF bayrağı (flag) tespit edilmedi."}</pre>
     </div>
 """
         # Çıkarılan Dosyalar & İçerikleri (Varsa)
@@ -1870,6 +1975,14 @@ class StegoAnalyzer:
         <button class="btn-copy" style="padding: 4px 10px; font-size: 11px;" onclick="copyText('{clean_dec_js}')">📋 Kopyala</button>
       </div>
 """
+                img_preview_html = ""
+                if meta.get('is_image'):
+                    img_preview_html = f"""
+      <div style="margin-top: 10px; text-align: center; background: #000; padding: 10px; border-radius: 6px; border: 1px solid var(--card-border);">
+        <img src="{html.escape(rel_path)}" onclick="openModal('{html.escape(rel_path)}')" style="max-width: 100%; max-height: 280px; border-radius: 4px; cursor: zoom-in;" />
+        <div style="font-size: 11px; color: var(--accent-green); margin-top: 6px;">🖼️ Çıkarılan Görsel Önizlemesi (Büyütmek için tıklayın)</div>
+      </div>
+"""
                 html_content += f"""
       <div class="payload-card">
         <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
@@ -1880,6 +1993,7 @@ class StegoAnalyzer:
           </div>
           <a href="{html.escape(rel_path)}" target="_blank" download class="btn-open" style="padding: 4px 10px; font-size: 11px;">💾 Dosyayı İndir</a>
         </div>
+        {img_preview_html}
         {content_html}
         {decoded_html}
       </div>
@@ -2255,6 +2369,47 @@ function copyText(txt) {{
         with open(html_report_path, "w", encoding="utf-8") as hf:
             hf.write(html_content.replace('\x00', ''))
         print(f"[+] 🌐 İnteraktif HTML Raporu hazır: {html_report_path}")
+
+        # Yapılandırılmış JSON Rapor Özeti (Web API & Platform Entegrasyonu için)
+        try:
+            report_summary = {
+                "report_id": os.path.basename(os.path.abspath(self.output_dir)),
+                "file_name": file_name,
+                "file_path": self.file_path,
+                "size_fmt": size_fmt,
+                "size_bytes": os.path.getsize(self.file_path) if os.path.exists(self.file_path) else 0,
+                "file_type": self.file_type,
+                "extension": os.path.splitext(self.file_path)[1].lower(),
+                "sha256": self.file_hash,
+                "created_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "flags": flags,
+                "raw_flags_text": raw_flags_text,
+                "decoded_findings": [
+                    {k: v for k, v in df.items() if k != "carved_file"}
+                    for df in self.decoded_findings
+                ],
+                "extracted_files": [
+                    {k: v for k, v in ef.items() if k != "path"}
+                    for ef in self.extracted_files_meta
+                ],
+                "binwalk_signatures": self.binwalk_signatures,
+                "exif_entries": self.exif_entries,
+                "strings_findings": self.strings_findings,
+                "grid_img": grid_img,
+                "bit_planes": [{"label": lbl, "src": src} for lbl, src in bit_plane_files],
+                "spec_img": spec_img,
+                "fixed_img": {"src": fixed_img[0], "reason": fixed_img[1]} if fixed_img else None,
+                "gallery_images": gallery_images,
+                "reports": [
+                    {"filename": rf, "title": title}
+                    for rf, title, _ in reports_data
+                ]
+            }
+            json_report_path = os.path.join(self.output_dir, "report_data.json")
+            with open(json_report_path, "w", encoding="utf-8") as jf:
+                json.dump(report_summary, jf, ensure_ascii=False, indent=2)
+        except Exception as e:
+            print(f"[-] JSON özet kaydı hatası: {e}")
 
     def start_analysis(self) -> None:
         print(f"=== SİBER İSTİHBARAT STEGANOGRAFİ ARACI ===")
