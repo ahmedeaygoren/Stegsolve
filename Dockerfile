@@ -8,6 +8,7 @@ WORKDIR /app
 
 # Siber istihbarat, adli bilişim (DFIR) ve steganografi sistem araçlarını kur
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    file \
     libimage-exiftool-perl \
     binwalk \
     steghide \

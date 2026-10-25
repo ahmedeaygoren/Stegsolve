@@ -884,14 +884,18 @@ class StegoAnalyzer:
         base_name = os.path.splitext(os.path.basename(image_path))[0]
 
         # Grid önizlemesi için hücre genişliğini sınırla (dev görsellerde RAM & disk optimizasyonu)
-        grid_scale = 1.0
         if width > 800:
             grid_scale = 400.0 / width
-        grid_w = max(100, int(width * grid_scale))
-        grid_h = max(100, int(height * grid_scale))
-        scaled_header_h = max(24, int(header_height * (0.6 if grid_scale < 0.6 else 1.0)))
-        font_scale = 0.5 if grid_scale < 0.6 else 0.8
-        font_thick = 1 if grid_scale < 0.6 else 2
+            grid_w = max(10, int(width * grid_scale))
+            grid_h = max(10, int(height * grid_scale))
+        else:
+            grid_scale = 1.0
+            grid_w = width
+            grid_h = height
+
+        scaled_header_h = max(20, int(header_height * (0.6 if grid_scale < 0.6 else 1.0)))
+        font_scale = 0.4 if grid_w < 150 else (0.5 if grid_scale < 0.6 else 0.8)
+        font_thick = 1 if grid_scale < 0.6 or grid_w < 150 else 2
 
         for color_name, channel_matrix in channels.items():
             row_images = []
@@ -934,14 +938,14 @@ class StegoAnalyzer:
                 colored_plane = cv2.cvtColor(img_data, cv2.COLOR_GRAY2BGR)
                 
                 # Grid hücresi için ölçeklendir
-                if grid_scale < 1.0:
+                if (grid_w, grid_h) != (width, height):
                     colored_plane_small = cv2.resize(colored_plane, (grid_w, grid_h), interpolation=cv2.INTER_AREA)
                 else:
                     colored_plane_small = colored_plane
 
                 # Etiket için siyah başlık alanı oluştur
                 header = np.zeros((scaled_header_h, grid_w, 3), dtype=np.uint8)
-                cv2.putText(header, title, (6, scaled_header_h - 6), cv2.FONT_HERSHEY_SIMPLEX, font_scale, color_bgr, font_thick)
+                cv2.putText(header, title, (4, scaled_header_h - 5), cv2.FONT_HERSHEY_SIMPLEX, font_scale, color_bgr, font_thick)
                 
                 # Başlık ve görseli dikey olarak birleştir
                 panel = np.vstack((header, colored_plane_small))
