@@ -10,6 +10,7 @@ let isDragging = false;
 let dragStartX = 0;
 let dragStartY = 0;
 let isPixelated = true;
+let currentLabToken = null;
 
 document.addEventListener("DOMContentLoaded", () => {
   initDropzone();
@@ -84,7 +85,8 @@ async function loadSystemStatus() {
       ["zsteg", "zsteg"],
       ["ffmpeg", "FFmpeg"],
       ["strings", "Strings"],
-      ["tesseract", "OCR"]
+      ["tesseract", "OCR"],
+      ["djpeg", "djpeg"]
     ];
     container.innerHTML = labels
       .map(([key, label]) => {
@@ -178,101 +180,162 @@ function setLoading(isLoading, titleText) {
   }
 }
 
-async function uploadAndAnalyze(file) {
-  setLoading(true, `"${file.name}" üzerinde Steganografi ve Adli Bilişim Analizi Yürütülüyor...`);
-  try {
-    const formData = new FormData();
-    formData.append("file", file);
-    const pass = document.getElementById("passphraseInput").value.trim();
-    if (pass) formData.append("passphrase", pass);
-    formData.append("zsteg_all", document.getElementById("zstegAllCheck").checked ? "true" : "false");
+// -------------------------------------------------------------
+// SSE Canlı İlerleme Akışı ile Analiz Yürütme
+// -------------------------------------------------------------
+async function executeAnalysisWithSSE(formData, fallbackUrl) {
+  setLoading(true, "Steganografi ve Adli Bilişim Motoru Başlatılıyor...");
+  const terminal = document.getElementById("sseTerminalBox");
+  const progressFill = document.getElementById("sseProgressFill");
+  const liveMsg = document.getElementById("sseLiveMsg");
 
-    const res = await fetch("/api/analyze", {
+  if (terminal) terminal.innerHTML = "";
+  if (progressFill) progressFill.style.width = "5%";
+  if (liveMsg) liveMsg.innerText = "Analiz kuyruğu başlatılıyor...";
+
+  try {
+    const taskRes = await fetch("/api/analyze-task", {
       method: "POST",
       body: formData
     });
-    if (!res.ok) {
-      const errData = await res.json().catch(() => ({}));
-      throw new Error(errData.detail || `Sunucu hatası (${res.status})`);
+
+    if (!taskRes.ok) {
+      throw new Error("Task başlatılamadı");
     }
-    const report = await res.json();
-    renderReport(report);
-    await loadHistory();
+
+    const { task_id } = await taskRes.json();
+    const evtSource = new EventSource(`/api/stream/${task_id}`);
+
+    evtSource.onmessage = (event) => {
+      try {
+        const data = JSON.parse(event.data);
+        if (data.progress !== undefined && progressFill) {
+          progressFill.style.width = `${Math.min(100, Math.max(5, data.progress))}%`;
+        }
+        if (data.message && liveMsg) {
+          liveMsg.innerText = data.message;
+        }
+        if (terminal && data.message) {
+          const row = document.createElement("div");
+          const icon = data.level === "success" ? "🎉" : (data.level === "warning" ? "⚠️" : (data.level === "error" ? "❌" : "ℹ️"));
+          row.innerText = `[${data.stage || 'bilgi'}] ${icon} ${data.message}`;
+          terminal.appendChild(row);
+          terminal.scrollTop = terminal.scrollHeight;
+        }
+
+        if (data.stage === "complete") {
+          evtSource.close();
+          setLoading(false);
+          renderReport(data.summary);
+          loadHistory();
+        } else if (data.stage === "error") {
+          evtSource.close();
+          setLoading(false);
+          alert(data.message || "Analiz hatası");
+        }
+      } catch (err) {
+        console.error("SSE parse error:", err);
+      }
+    };
+
+    evtSource.onerror = (err) => {
+      evtSource.close();
+    };
+
   } catch (err) {
-    alert("Analiz Hatası: " + err.message);
-    document.getElementById("welcomeHero").style.display = currentReport ? "none" : "block";
-    if (currentReport) document.getElementById("reportContainer").style.display = "flex";
-  } finally {
-    setLoading(false);
+    // Fallback: synchronous request
+    console.warn("SSE başlatılamadı, senkron moda geçiliyor:", err);
+    try {
+      const res = await fetch(fallbackUrl, {
+        method: "POST",
+        body: formData
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.detail || `Sunucu hatası (${res.status})`);
+      }
+      const report = await res.json();
+      setLoading(false);
+      renderReport(report);
+      loadHistory();
+    } catch (sErr) {
+      setLoading(false);
+      alert(sErr.message);
+    }
   }
 }
 
-async function analyzeDemo(filename) {
-  setLoading(true, `Demo Senaryosu ("${filename}") Analiz Ediliyor...`);
-  try {
-    const pass = document.getElementById("passphraseInput").value.trim();
-    const zstegAll = document.getElementById("zstegAllCheck").checked;
-    const params = new URLSearchParams();
-    if (pass) params.set("passphrase", pass);
-    if (zstegAll) params.set("zsteg_all", "true");
+async function uploadAndAnalyze(file) {
+  const formData = new FormData();
+  formData.append("file", file);
+  const pass = document.getElementById("passphraseInput").value.trim();
+  if (pass) formData.append("passphrase", pass);
+  formData.append("zsteg_all", document.getElementById("zstegAllCheck").checked ? "true" : "false");
 
-    const res = await fetch(`/api/analyze-demo/${encodeURIComponent(filename)}?${params.toString()}`, {
-      method: "POST"
-    });
-    if (!res.ok) {
-      const errData = await res.json().catch(() => ({}));
-      throw new Error(errData.detail || `Sunucu hatası (${res.status})`);
-    }
-    const report = await res.json();
-    renderReport(report);
-    await loadHistory();
-  } catch (err) {
-    alert("Demo Analiz Hatası: " + err.message);
-  } finally {
-    setLoading(false);
-  }
+  await executeAnalysisWithSSE(formData, "/api/analyze");
+}
+
+async function analyzeDemo(filename) {
+  const formData = new FormData();
+  formData.append("demo_filename", filename);
+  const pass = document.getElementById("passphraseInput").value.trim();
+  if (pass) formData.append("passphrase", pass);
+  formData.append("zsteg_all", document.getElementById("zstegAllCheck").checked ? "true" : "false");
+
+  await executeAnalysisWithSSE(formData, `/api/analyze-demo/${encodeURIComponent(filename)}`);
 }
 
 async function reanalyzeExtracted(relpath, filename) {
   if (!currentReport) return;
-  setLoading(true, `Çıkarılan Alt Dosya ("${filename}") Yeniden Analiz Ediliyor...`);
+  setLoading(true, `Çıkarılan "${filename}" alt dosyası derinlemesine analiz ediliyor...`);
   try {
-    const params = new URLSearchParams({ relpath });
-    const res = await fetch(`/api/reanalyze/${encodeURIComponent(currentReport.report_id)}?${params.toString()}`, {
-      method: "POST"
-    });
+    const res = await fetch(
+      `/api/reanalyze/${encodeURIComponent(currentReport.report_id)}?relpath=${encodeURIComponent(relpath)}`,
+      { method: "POST" }
+    );
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
-      throw new Error(errData.detail || `Hata (${res.status})`);
+      throw new Error(errData.detail || "Alt analiz başarısız oldu.");
     }
     const report = await res.json();
+    setLoading(false);
     renderReport(report);
     await loadHistory();
   } catch (err) {
-    alert("Alt Dosya Analiz Hatası: " + err.message);
-  } finally {
     setLoading(false);
+    alert(err.message);
   }
 }
 
 async function openReportById(reportId) {
-  setLoading(true, `Rapor ("${reportId}") Yükleniyor...`);
+  setLoading(true, `Rapor Yükleniyor (${reportId})...`);
   try {
     const res = await fetch(`/api/report/${encodeURIComponent(reportId)}`);
-    if (!res.ok) throw new Error("Rapor bulunamadı");
+    if (!res.ok) throw new Error("Rapor bulunamadı.");
     const report = await res.json();
-    renderReport(report);
-    await loadHistory();
-  } catch (err) {
-    alert("Rapor Yükleme Hatası: " + err.message);
-  } finally {
     setLoading(false);
+    renderReport(report);
+    loadHistory();
+  } catch (err) {
+    setLoading(false);
+    alert(err.message);
   }
 }
 
 function assetUrl(relPath) {
   if (!currentReport || !relPath) return "";
-  return `/reports/${encodeURIComponent(currentReport.report_id)}/${relPath}`;
+  if (relPath.startsWith("http://") || relPath.startsWith("https://") || relPath.startsWith("/uploads/")) {
+    return relPath;
+  }
+  return `/reports/${encodeURIComponent(currentReport.report_id)}/${relPath.replace(/^\/+/, '')}`;
+}
+
+function downloadWriteupMarkdown() {
+  if (!currentReport || !currentReport.report_id) {
+    alert("Önce bir analiz raporu seçmelisiniz.");
+    return;
+  }
+  window.location.href = `/api/report/${encodeURIComponent(currentReport.report_id)}/writeup`;
 }
 
 function renderReport(report) {
@@ -282,18 +345,18 @@ function renderReport(report) {
   container.style.display = "flex";
 
   // 1. Header & Meta
-  document.getElementById("repFileName").innerText = `🕵️ ${report.file_name}`;
+  document.getElementById("repFileName").innerText = `⚡ ${report.file_name}`;
   document.getElementById("repSubInfo").innerText = `Rapor ID: ${report.report_id}`;
   document.getElementById("standaloneReportLink").href = `/reports/${encodeURIComponent(report.report_id)}/index.html`;
 
   document.getElementById("repMetaStrip").innerHTML = `
-    <div class="meta-chip"><span>Dosya Boyutu</span><strong>${escapeHtml(report.size_fmt)}</strong></div>
+    <div class="meta-chip"><span>Dosya Boyutu</span><strong>${escapeHtml(report.size_fmt || (report.file_size ? report.file_size.toLocaleString() + ' B' : 'Bilinmiyor'))}</strong></div>
     <div class="meta-chip"><span>Format</span><strong>${escapeHtml((report.file_type || "").toUpperCase())} (${escapeHtml(report.extension || "")})</strong></div>
     <div class="meta-chip"><span>Analiz Tarihi</span><strong>${escapeHtml(report.created_at)}</strong></div>
-    <div class="meta-chip" style="grid-column: span 2;"><span>SHA-256 Özeti</span><strong>${escapeHtml(report.sha256)}</strong></div>
+    <div class="meta-chip" style="grid-column: span 2;"><span>SHA-256 Özeti</span><strong>${escapeHtml(report.sha256 || report.file_sha256 || 'Hesaplandı')}</strong></div>
   `;
 
-  // 2. Gallery Images Setup (For Modal Viewer)
+  // 2. Gallery Images Setup
   galleryImages = (report.gallery_images || []).map((img) => ({
     title: img.title,
     src: assetUrl(img.src)
@@ -302,53 +365,53 @@ function renderReport(report) {
   // 3. Flags Banner
   const flagBanner = document.getElementById("flagBanner");
   const flagList = document.getElementById("flagList");
-  if (report.flags && report.flags.length > 0) {
+  const rawFlags = report.flags || [];
+  if (rawFlags.length > 0) {
     flagBanner.style.display = "block";
-    document.getElementById("flagBannerTitle").innerText = `🚩 MUHTEMEL BAYRAKLAR TESPİT EDİLDİ! (${report.flags.length} Adet)`;
-    flagList.innerHTML = report.flags
-      .map(
-        (fl) => `
-      <div class="flag-row">
-        <span>${escapeHtml(fl)}</span>
-        <button class="btn-secondary" onclick="copyText('${escapeHtml(fl)}')">📋 Kopyala</button>
-      </div>`
-      )
+    document.getElementById("flagBannerTitle").innerText = `🚩 MUHTEMEL BAYRAKLAR TESPİT EDİLDİ! (${rawFlags.length} Adet)`;
+    flagList.innerHTML = rawFlags
+      .map((fl) => {
+        const flagText = typeof fl === "object" ? fl.flag : fl;
+        const flagSource = typeof fl === "object" ? fl.source : "";
+        return `
+        <div class="flag-row">
+          <div>
+            <strong style="color:#fff;font-family:var(--font-mono);font-size:15px;">🏁 ${escapeHtml(flagText)}</strong>
+            ${flagSource ? `<span class="demo-badge" style="margin-left:8px;">${escapeHtml(flagSource)}</span>` : ""}
+          </div>
+          <button class="btn-secondary" onclick="copyText('${escapeHtml(flagText)}')">📋 Kopyala</button>
+        </div>`;
+      })
       .join("");
   } else {
     flagBanner.style.display = "none";
   }
 
-  // 4. CyberChef Decoded Findings Banner (Yalnızca Bayrak, URL veya Çıkarılan Dosya)
+  // 4. Decoded Findings Banner
   const intelBanner = document.getElementById("intelBanner");
   const intelList = document.getElementById("intelList");
-  const highValIntel = (report.decoded_findings || []).filter(
-    (df) => (df.flags && df.flags.length > 0) || (df.urls && df.urls.length > 0) || df.finding_type === "Dosya"
-  );
-  if (highValIntel.length > 0) {
+  const decFindings = report.decoded_findings || [];
+  if (decFindings.length > 0) {
     intelBanner.style.display = "block";
-    document.getElementById("intelBannerTitle").innerText = `💡 ÇÖZÜMLENEN KRİTİK İSTİHBARAT & BAYRAKLAR (${highValIntel.length} Bulgu)`;
-    intelList.innerHTML = highValIntel
+    document.getElementById("intelBannerTitle").innerText = `💡 ÇÖZÜMLENEN GİZLİ VERİLER & İSTİHBARAT (${decFindings.length} Bulgu)`;
+    intelList.innerHTML = decFindings
       .map((df) => {
-        const openUrlBtn =
-          df.urls && df.urls.length > 0
-            ? `<a href="${escapeHtml(df.urls[0])}" target="_blank" class="btn-secondary">🔗 Bağlantıyı Aç</a>`
-            : "";
+        const decodedText = df.decoded || df.decoded_text || "";
+        const originalText = df.original || "";
         return `
         <div class="intel-item">
           <div style="flex:1;min-width:240px;">
             <div style="display:flex;gap:6px;margin-bottom:4px;flex-wrap:wrap;">
-              <span class="demo-badge">${escapeHtml(df.source)}</span>
-              <span class="demo-badge" style="color:var(--accent-amber);">${escapeHtml(df.method)}</span>
-              <span class="demo-badge" style="color:var(--accent-cyan);">${escapeHtml(df.finding_type)}</span>
+              <span class="demo-badge">${escapeHtml(df.source || "Decode")}</span>
+              <span class="demo-badge" style="color:var(--accent-amber);">${escapeHtml(df.method || "CyberChef")}</span>
             </div>
-            <div style="font-size:11px;color:var(--text-muted);font-family:var(--font-mono);">Orijinal: ${escapeHtml((df.original || "").slice(0, 110))}</div>
+            <div style="font-size:11px;color:var(--text-muted);font-family:var(--font-mono);">Orijinal: ${escapeHtml(originalText.slice(0, 100))}</div>
             <div style="font-size:14px;font-weight:700;color:var(--accent-green);font-family:var(--font-mono);word-break:break-all;margin-top:3px;">
-              Çözümlenen: ${escapeHtml(df.decoded)}
+              Çözümlenen: ${escapeHtml(decodedText)}
             </div>
           </div>
           <div style="display:flex;gap:8px;align-items:center;">
-            <button class="btn-secondary" onclick="copyText('${escapeHtml(df.decoded)}')">📋 Kopyala</button>
-            ${openUrlBtn}
+            <button class="btn-secondary" onclick="copyText('${escapeHtml(decodedText)}')">📋 Kopyala</button>
           </div>
         </div>`;
       })
@@ -357,11 +420,46 @@ function renderReport(report) {
     intelBanner.style.display = "none";
   }
 
-  // 5. Fixed Dimensions Image (PNG IHDR CRC / JPEG SOF)
+  // 5. QR Codes Card
+  const qrCard = document.getElementById("qrCard");
+  const qrList = document.getElementById("qrList");
+  const qrFindings = report.qr_findings || [];
+  if (qrFindings.length > 0) {
+    qrCard.style.display = "block";
+    qrList.innerHTML = qrFindings
+      .map(
+        (q) => `
+      <div class="intel-item">
+        <div>
+          <span class="demo-badge">${escapeHtml(q.source_plane)}</span>
+          <span style="font-family:var(--font-mono);font-size:14px;color:var(--accent-green);font-weight:700;margin-left:8px;">${escapeHtml(q.data)}</span>
+        </div>
+        <button class="btn-secondary" onclick="copyText('${escapeHtml(q.data)}')">📋 Kopyala</button>
+      </div>`
+      )
+      .join("");
+  } else {
+    qrCard.style.display = "none";
+  }
+
+  // 6. Heatmap Card
+  const heatmapCard = document.getElementById("heatmapCard");
+  const heatmapImg = document.getElementById("heatmapImg");
+  const candHeatmap = (report.gallery_images || []).find((g) => g.src && g.src.includes("heatmap"));
+  if (candHeatmap) {
+    heatmapCard.style.display = "block";
+    const hUrl = assetUrl(candHeatmap.src);
+    heatmapImg.src = hUrl;
+    heatmapImg.onclick = () => openModalBySrc(hUrl);
+  } else {
+    heatmapCard.style.display = "none";
+  }
+
+  // 7. Fixed Image Card
   const fixedCard = document.getElementById("fixedImgCard");
   if (report.fixed_img && report.fixed_img.src) {
     fixedCard.style.display = "block";
-    document.getElementById("fixedImgTitle").innerText = `🔧 Otomatik Boyut Onarımı Başarılı: ${report.fixed_img.reason}`;
+    document.getElementById("fixedImgTitle").innerText = `🔧 Otomatik Boyut Onarımı: ${report.fixed_img.reason || 'Kurtarıldı'}`;
     const fixedUrl = assetUrl(report.fixed_img.src);
     const fixedEl = document.getElementById("fixedImgPreview");
     fixedEl.src = fixedUrl;
@@ -370,12 +468,11 @@ function renderReport(report) {
     fixedCard.style.display = "none";
   }
 
-  // 6. Overview Tab (FOUND_FLAGS.txt + IOCs + Spectrogram)
-  const hasFlags = report.flags && report.flags.length > 0;
+  // 8. Overview FOUND_FLAGS.txt
   document.getElementById("foundFlagsPre").innerText =
-    hasFlags && report.raw_flags_text && report.raw_flags_text.trim()
+    rawFlags.length > 0 && report.raw_flags_text && report.raw_flags_text.trim()
       ? report.raw_flags_text.trim()
-      : "Bu analizde herhangi bir CTF bayrağı (flag) tespit edilmedi.";
+      : (rawFlags.length > 0 ? JSON.stringify(rawFlags, null, 2) : "Bu analizde otomatik regex ile bayrak yakalanamadı.");
 
   renderIocCards(report.strings_findings || {});
 
@@ -390,7 +487,7 @@ function renderReport(report) {
     specCard.style.display = "none";
   }
 
-  // 7. Bit Planes Tab
+  // 9. Bit Planes
   renderBitPlanes("ALL");
   const gridCard = document.getElementById("gridImgCard");
   if (report.grid_img) {
@@ -403,17 +500,17 @@ function renderReport(report) {
     gridCard.style.display = "none";
   }
 
-  // 8. Extracted Files Tab
+  // 10. Extracted Files
   renderExtractedFiles(report.extracted_files || []);
 
-  // 9. Hex Viewer Setup
+  // 11. Hex Viewer Setup
   setupHexTargets(report);
   loadHexView(0);
 
-  // 10. Exif Metadata Table
+  // 12. Exif Metadata Table
   renderExifTable(report.exif_entries || []);
 
-  // 11. Raw Reports & Console Log
+  // 13. Raw Reports
   setupRawReports(report);
 }
 
@@ -481,23 +578,17 @@ function renderExtractedFiles(files) {
 
   container.innerHTML = files
     .map((f) => {
-      const fileUrl = assetUrl(f.relpath);
-      const sizeStr = f.size > 1024 ? `${(f.size / 1024).toFixed(2)} KB` : `${f.size} B`;
-      const imgPreview = f.is_image
+      const rel = f.relpath || f.path || f.name;
+      const fn = f.filename || f.name || rel;
+      const fileUrl = assetUrl(rel);
+      const sz = f.size || f.size_bytes || 0;
+      const sizeStr = sz > 1024 ? `${(sz / 1024).toFixed(2)} KB` : `${sz} B`;
+      const isImg = f.is_image || f.category === "image" || /\.(png|jpe?g|bmp|webp)$/i.test(fn);
+
+      const imgPreview = isImg
         ? `<div style="margin-top:10px;text-align:center;background:#000;padding:12px;border-radius:8px;border:1px solid var(--border-color);">
             <img src="${escapeHtml(fileUrl)}" onclick="openModalBySrc('${escapeHtml(fileUrl)}')" style="max-width:100%;max-height:260px;cursor:zoom-in;border-radius:4px;" />
             <div style="font-size:11px;color:var(--accent-green);margin-top:6px;">🖼️ Çıkarılan Görsel Önizlemesi (Büyütmek için tıklayın)</div>
-          </div>`
-        : "";
-      const contentBox = f.content
-        ? `<div style="margin-top:10px;">
-            <div style="font-size:11px;color:var(--accent-cyan);margin-bottom:4px;">İçerik / OCR Önizlemesi:</div>
-            <pre class="code-box" style="max-height:150px;">${escapeHtml(f.content)}</pre>
-          </div>`
-        : "";
-      const decodedBox = f.decoded_info
-        ? `<div style="margin-top:8px;padding:8px 12px;background:rgba(0,255,136,0.08);border:1px solid var(--accent-green);border-radius:6px;font-family:var(--font-mono);font-size:12px;color:var(--accent-green);">
-            🧠 CyberChef Otomatik Çözüm: ${escapeHtml(f.decoded_info)}
           </div>`
         : "";
 
@@ -505,19 +596,17 @@ function renderExtractedFiles(files) {
       <div style="background:#060a12;border:1px solid var(--border-color);border-radius:10px;padding:14px;margin-bottom:12px;">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
           <div>
-            <strong style="font-size:14px;color:#fff;">📄 ${escapeHtml(f.filename)}</strong>
-            <span class="demo-badge" style="margin-left:8px;">${escapeHtml(f.source)}</span>
+            <strong style="font-size:14px;color:#fff;">📄 ${escapeHtml(fn)}</strong>
+            <span class="demo-badge" style="margin-left:8px;">${escapeHtml(f.source || "Carver")}</span>
             <span style="font-size:12px;color:var(--text-muted);margin-left:8px;">(${sizeStr})</span>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button class="btn-secondary" onclick="inspectExtractedInHex('${escapeHtml(f.relpath)}')">🔬 Hex İncele</button>
-            <button class="btn-secondary" style="border-color:var(--accent-green);color:var(--accent-green);" onclick="reanalyzeExtracted('${escapeHtml(f.relpath)}', '${escapeHtml(f.filename)}')">🔍 Bu Dosyayı Analiz Et</button>
+            <button class="btn-secondary" onclick="inspectExtractedInHex('${escapeHtml(rel)}')">🔬 Hex İncele</button>
+            <button class="btn-secondary" style="border-color:var(--accent-green);color:var(--accent-green);" onclick="reanalyzeExtracted('${escapeHtml(rel)}', '${escapeHtml(fn)}')">🔍 Bu Dosyayı Analiz Et</button>
             <a href="${escapeHtml(fileUrl)}" download class="btn-secondary">💾 İndir</a>
           </div>
         </div>
         ${imgPreview}
-        ${contentBox}
-        ${decodedBox}
       </div>`;
     })
     .join("");
@@ -527,7 +616,9 @@ function setupHexTargets(report) {
   const select = document.getElementById("hexTargetSelect");
   let htmlOpts = `<option value="">Ana Dosya: ${escapeHtml(report.file_name)}</option>`;
   (report.extracted_files || []).forEach((ef) => {
-    htmlOpts += `<option value="${escapeHtml(ef.relpath)}">Çıkarılan: ${escapeHtml(ef.filename)} (${escapeHtml(ef.source)})</option>`;
+    const rel = ef.relpath || ef.path || ef.name;
+    const fn = ef.filename || ef.name || rel;
+    htmlOpts += `<option value="${escapeHtml(rel)}">Çıkarılan: ${escapeHtml(fn)}</option>`;
   });
   select.innerHTML = htmlOpts;
 }
@@ -557,24 +648,15 @@ async function loadHexView(offset) {
     currentHexOffset = data.offset;
     document.getElementById("hexOffsetInput").value = `0x${data.offset.toString(16).toUpperCase()}`;
 
-    // Landmarks + Binwalk Signatures
     const landmarksEl = document.getElementById("hexLandmarks");
     const chips = [];
     (data.landmarks || []).forEach((lm) => {
       chips.push(
-        `<span class="landmark-chip" onclick="loadHexView(${lm.offset})">📍 ${escapeHtml(lm.hex)} — ${escapeHtml(lm.label)}</span>`
+        `<span class="landmark-chip" onclick="loadHexView(${lm.offset})">📍 ${escapeHtml(lm.hex_offset || '')} — ${escapeHtml(lm.label)}</span>`
       );
     });
-    if (!subpath && currentReport.binwalk_signatures) {
-      currentReport.binwalk_signatures.forEach((sig) => {
-        chips.push(
-          `<span class="landmark-chip" style="border-color:var(--accent-cyan);color:var(--accent-cyan);" onclick="loadHexView(${sig.decimal})">📦 Binwalk ${escapeHtml(sig.hex)} — ${escapeHtml(sig.description.slice(0, 45))}</span>`
-        );
-      });
-    }
     landmarksEl.innerHTML = chips.length > 0 ? chips.join("") : `<span style="font-size:11px;color:var(--text-muted);">Özel imza bulunamadı.</span>`;
 
-    // Hex Table Rows
     const tbody = document.getElementById("hexTableBody");
     tbody.innerHTML = (data.rows || [])
       .map(
@@ -686,7 +768,103 @@ function copyElementText(elId) {
   copyText(txt);
 }
 
-/* === FULL-SCREEN STEGOSOLVE MODAL VIEWER === */
+// -------------------------------------------------------------
+// İnteraktif Laboratuvar Fonksiyonları
+// -------------------------------------------------------------
+async function runLabCustomExtract() {
+  if (!currentReport || !currentReport.report_id) {
+    alert("Önce bir görsel analizi seçmelisiniz.");
+    return;
+  }
+
+  const channels = [];
+  if (document.getElementById("labChR").checked) channels.push("R");
+  if (document.getElementById("labChG").checked) channels.push("G");
+  if (document.getElementById("labChB").checked) channels.push("B");
+  if (document.getElementById("labChA").checked) channels.push("A");
+
+  const bits = [];
+  for (let b = 0; b <= 7; b++) {
+    const el = document.getElementById(`labBit${b}`);
+    if (el && el.checked) bits.push(b);
+  }
+
+  const order = document.getElementById("labOrder").value;
+  const bitOrder = document.getElementById("labBitOrder").value;
+  const step = parseInt(document.getElementById("labStep").value, 10);
+  const offset = parseInt(document.getElementById("labOffset").value, 10);
+
+  const payload = {
+    report_id: currentReport.report_id,
+    channels: channels,
+    bits: bits,
+    order: order,
+    bit_order: bitOrder,
+    step: step,
+    offset: offset
+  };
+
+  try {
+    const res = await fetch("/api/lab/extract", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || "Çıkarma başarısız.");
+    }
+    const data = await res.json();
+    document.getElementById("labResultBox").style.display = "block";
+    document.getElementById("labBytesCount").innerText = `${data.total_bytes.toLocaleString()} Bayt Çıkarıldı`;
+    document.getElementById("labAsciiPreview").innerText = data.ascii_preview || "Okunabilir ASCII karakter yok.";
+    currentLabToken = data.download_token;
+    document.getElementById("btnLabDownload").onclick = () => {
+      window.location.href = `/api/lab/download-raw?token=${encodeURIComponent(currentLabToken)}`;
+    };
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
+async function runLabImageCombiner() {
+  const fileA = document.getElementById("combinerFileA").files[0];
+  const fileB = document.getElementById("combinerFileB").files[0];
+  const op = document.getElementById("combinerOp").value;
+
+  if (!fileA || !fileB) {
+    alert("Lütfen birleştirmek için iki görsel dosyası seçin.");
+    return;
+  }
+
+  const formData = new FormData();
+  formData.append("file_a", fileA);
+  formData.append("file_b", fileB);
+  formData.append("operation", op);
+
+  try {
+    const res = await fetch("/api/lab/combine", {
+      method: "POST",
+      body: formData
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || "Görsel birleştirme başarısız.");
+    }
+    const data = await res.json();
+    document.getElementById("combinerResultBox").style.display = "block";
+    document.getElementById("combinerResultTitle").innerText = `Birleşim Sonucu (${data.operation}):`;
+    const resImg = document.getElementById("combinerResultImg");
+    resImg.src = data.result_url;
+    resImg.onclick = () => openModalBySrc(data.result_url);
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
+// -------------------------------------------------------------
+// Tam Ekran Stegsolve Modal Viewer
+// -------------------------------------------------------------
 function initModalEvents() {
   const viewport = document.getElementById("modalViewport");
   const modal = document.getElementById("imageModal");

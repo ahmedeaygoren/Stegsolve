@@ -5,3 +5,5 @@ Pillow
 fastapi
 uvicorn[standard]
 python-multipart
+pytest
+httpx

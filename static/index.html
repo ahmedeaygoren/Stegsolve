@@ -87,13 +87,19 @@
     <!-- Sağ Ana Analiz ve Rapor Ekranı -->
     <main class="main-area">
 
-      <!-- Yükleniyor / İşleniyor Kutusu -->
+      <!-- Yükleniyor / Canlı İlerleme Kutusu (SSE Stream) -->
       <div id="loadingBox" class="loading-box">
         <div class="spinner"></div>
         <h3 id="loadingTitle" style="color: #fff; font-size: 18px; margin-bottom: 6px;">Steganografi ve Adli Bilişim Motoru Çalışıyor...</h3>
-        <p style="font-size: 13px; color: var(--text-muted);">
-          PNG/JPEG Boyut Onarımı • ExifTool • Strings &amp; XMP • Binwalk • zsteg &amp; Steghide • 0-7 Bit Düzlemleri • Mini CyberChef
-        </p>
+        
+        <!-- SSE Canlı İlerleme Çubuğu -->
+        <div style="width: 100%; max-width: 580px; height: 8px; background: rgba(255,255,255,0.08); border-radius: 4px; margin: 12px auto; overflow: hidden; border: 1px solid var(--border-color);">
+          <div id="sseProgressFill" style="width: 5%; height: 100%; background: linear-gradient(90deg, var(--accent-cyan), var(--accent-green)); transition: width 0.3s ease;"></div>
+        </div>
+        <div id="sseLiveMsg" style="font-size: 13px; color: var(--accent-cyan); font-family: var(--font-mono); margin-bottom: 8px;">Aşama başlatılıyor...</div>
+        
+        <!-- Canlı Terminal Log Konsolu -->
+        <div id="sseTerminalBox" style="max-height: 120px; overflow-y: auto; background: #070a12; border: 1px solid var(--border-color); border-radius: 6px; padding: 8px; text-align: left; font-family: var(--font-mono); font-size: 11px; color: #a3e635; margin: 8px auto; max-width: 580px; line-height: 1.5;"></div>
       </div>
 
       <!-- Karşılama Ekranı (Henüz bir rapor seçilmediyse) -->
@@ -105,20 +111,20 @@
 
         <div class="feature-grid">
           <div class="feature-box">
-            <h4>🖼️ 0-7 Tam Bit-Plane &amp; Alpha Gezgini</h4>
-            <p>Kırmızı, Yeşil, Mavi ve Şeffaflık (Alpha) kanallarının 0-7 bit düzlemleri, Invert ve LSB/MSB yarıları arasında klavye ok tuşlarıyla anlık gezinme ve 15x Zoom.</p>
+            <h4>🖼️ 0-7 Tam Bit-Plane &amp; Auto-QR</h4>
+            <p>Kırmızı, Yeşil, Mavi ve Alpha kanallarının 0-7 bit düzlemleri, Invert ve OpenCV tabanlı otomatik QR kod dedektörü.</p>
           </div>
           <div class="feature-box">
             <h4>🔧 PNG IHDR CRC &amp; JPEG SOF Onarımı</h4>
-            <p>Bayrak gizlemek için kırpılmış PNG ve JPEG boyutlarını milisaniyeler içinde otomatik tespit eder, onarır ve kurtarılan pikselleri OCR ile tarar.</p>
+            <p>Kırpılmış JPEG ve PNG boyutlarını DCT taraması ve ikili arama ile otomatik kurtarır; alt şeritleri OCR ile okur.</p>
           </div>
           <div class="feature-box">
-            <h4>🧠 Mini CyberChef &amp; Parola Avcısı</h4>
-            <p>Steghide için dinamik parola adayları üretir; çıkarılan verilerde Base64, Base32, Hex, Binary, ROT13 ve Ters Metin çözümlerini otomatik uygular.</p>
+            <h4>🧠 Mini CyberChef &amp; Stepped LSB</h4>
+            <p>Root-Me Uncle Scrooge ve benzeri 2-4 piksel aralıklı LSB payload'larını, Base64/Hex/ROT13 zincirlerini otomatik çözer.</p>
           </div>
           <div class="feature-box">
-            <h4>🔬 İnteraktif Hex &amp; Magic Bytes</h4>
-            <p>Dosya başlıklarını, JPEG/PNG marker noktalarını ve Binwalk gömülü arşiv offset'lerini tek tıkla Hex + ASCII tablosunda inceleyin.</p>
+            <h4>🔬 İnteraktif Lab &amp; Writeup Üretici</h4>
+            <p>Özel kanal/bit çıkarıcı, iki görseli XOR/DIFF ile birleştirme ve tek tıkla Markdown formatında CTF Writeup dokümanı indirme.</p>
           </div>
         </div>
       </div>
@@ -134,6 +140,7 @@
               <div id="repSubInfo" style="font-size: 12px; color: var(--accent-cyan); font-family: var(--font-mono);"></div>
             </div>
             <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+              <button onclick="downloadWriteupMarkdown()" class="btn-secondary" style="background: rgba(56, 189, 248, 0.12); border-color: var(--accent-cyan); color: #fff;">📝 CTF Writeup İndir</button>
               <button onclick="openModalIndex(0)" class="btn-secondary">⚡ Tam Ekran Bit Gezgini</button>
               <a id="standaloneReportLink" href="#" target="_blank" class="btn-secondary">🌐 Bağımsız HTML Raporu Aç</a>
             </div>
@@ -169,18 +176,38 @@
           <button class="tab-btn" onclick="switchTab('pane-bitplanes', this)">🖼️ Bit Düzlemleri (Stegsolve)</button>
           <button class="tab-btn" onclick="switchTab('pane-extracted', this)">📁 Çıkarılan Dosyalar</button>
           <button class="tab-btn" onclick="switchTab('pane-hex', this)">🔬 Hex &amp; Magic Bytes</button>
+          <button class="tab-btn" onclick="switchTab('pane-lab', this)">🧪 İnteraktif Lab (XOR &amp; Extractor)</button>
           <button class="tab-btn" onclick="switchTab('pane-exif', this)">🏷️ Exif Metadata</button>
           <button class="tab-btn" onclick="switchTab('pane-raw', this)">📜 Araç Raporları &amp; Log</button>
         </div>
 
         <!-- SEKME 1: ÖZET & İSTİHBARAT -->
         <div id="pane-overview" class="tab-pane active">
+          
+          <!-- Otomatik Bulunan QR Kodları -->
+          <div id="qrCard" class="card" style="display: none; border: 1px solid var(--accent-cyan);">
+            <div class="card-header">
+              <span class="card-title" style="color: var(--accent-cyan);">📱 Bit Düzlemlerinde Otomatik Tespit Edilen QR Kodları</span>
+            </div>
+            <div id="qrList" style="display: flex; flex-direction: column; gap: 8px;"></div>
+          </div>
+
           <div class="card">
             <div class="card-header">
               <span class="card-title">📋 Bulunan Bayraklar (FOUND_FLAGS.txt)</span>
               <button class="btn-secondary" onclick="copyElementText('foundFlagsPre')">📋 Tümünü Kopyala</button>
             </div>
             <pre id="foundFlagsPre" class="code-box"></pre>
+          </div>
+
+          <!-- LSB Entropi Isı Haritası -->
+          <div id="heatmapCard" class="card" style="display: none;">
+            <div class="card-header">
+              <span class="card-title">🔥 LSB Entropi Isı Haritası (Spatial Stego Heatmap)</span>
+            </div>
+            <div style="text-align: center;">
+              <img id="heatmapImg" src="" style="max-width: 100%; border-radius: 8px; cursor: zoom-in;" />
+            </div>
           </div>
 
           <div id="iocCard" class="card" style="display: none;">
@@ -221,7 +248,7 @@
 
           <div id="gridImgCard" class="card" style="display: none;">
             <div class="card-header">
-              <span class="card-title">📊 Birleşik Bit Düzlemleri Izgarası (BitPlanes_Grid.png)</span>
+              <span class="card-title">📊 Birleşik Bit Düzlemleri Izgarası (bit_planes_overview.png)</span>
             </div>
             <div style="text-align: center;">
               <img id="gridImgPreview" src="" style="max-width: 100%; border-radius: 8px; cursor: zoom-in; border: 1px solid var(--border-color);" />
@@ -274,7 +301,139 @@
           </div>
         </div>
 
-        <!-- SEKME 5: EXIF METADATA -->
+        <!-- SEKME 5: İNTERAKTİF LABORATUVAR (CUSTOM DATA EXTRACTOR & IMAGE COMBINER) -->
+        <div id="pane-lab" class="tab-pane">
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px;">
+            
+            <!-- 1. Custom Bit Extractor -->
+            <div class="card">
+              <div class="card-header">
+                <span class="card-title">🔬 Özel Bit &amp; Kanal Çıkarıcı (Data Extractor)</span>
+              </div>
+              <div style="font-size: 13px; color: var(--text-muted); margin-bottom: 12px;">
+                Kanal, bit düzlemi, piksel sıralaması ve atlama adımını (step) seçerek ham ikili veriyi çıkartın:
+              </div>
+
+              <div style="display: flex; flex-direction: column; gap: 10px;">
+                <div>
+                  <label class="field-label">Kanallar:</label>
+                  <div style="display: flex; gap: 14px; font-size: 13px;">
+                    <label><input type="checkbox" id="labChR" checked> 🔴 Red</label>
+                    <label><input type="checkbox" id="labChG" checked> 🟢 Green</label>
+                    <label><input type="checkbox" id="labChB" checked> 🔵 Blue</label>
+                    <label><input type="checkbox" id="labChA"> ⚪ Alpha</label>
+                  </div>
+                </div>
+
+                <div>
+                  <label class="field-label">Bitler (LSB=0, MSB=7):</label>
+                  <div style="display: flex; gap: 8px; flex-wrap: wrap; font-size: 12px;">
+                    <label><input type="checkbox" id="labBit0" checked> Bit 0 (LSB)</label>
+                    <label><input type="checkbox" id="labBit1"> Bit 1</label>
+                    <label><input type="checkbox" id="labBit2"> Bit 2</label>
+                    <label><input type="checkbox" id="labBit3"> Bit 3</label>
+                    <label><input type="checkbox" id="labBit4"> Bit 4</label>
+                    <label><input type="checkbox" id="labBit5"> Bit 5</label>
+                    <label><input type="checkbox" id="labBit6"> Bit 6</label>
+                    <label><input type="checkbox" id="labBit7"> Bit 7 (MSB)</label>
+                  </div>
+                </div>
+
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                  <div>
+                    <label class="field-label">Piksel Sıralaması:</label>
+                    <select id="labOrder" class="text-input">
+                      <option value="row_first">Yatay (Row-first)</option>
+                      <option value="column_first">Dikey (Column-first)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="field-label">Bit Sıralaması:</label>
+                    <select id="labBitOrder" class="text-input">
+                      <option value="msb_first">MSB First (Klasik)</option>
+                      <option value="lsb_first">LSB First</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                  <div>
+                    <label class="field-label">Adım Aralığı (Step):</label>
+                    <select id="labStep" class="text-input">
+                      <option value="1">1 (Ardışık - Klasik)</option>
+                      <option value="2">2 (2 Pikselde 1 - Scrooge CTF)</option>
+                      <option value="3">3 (3 Pikselde 1)</option>
+                      <option value="4">4 (4 Pikselde 1)</option>
+                      <option value="8">8 (8 Pikselde 1)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="field-label">Offset (Başlangıç):</label>
+                    <input type="number" id="labOffset" class="text-input" value="0" min="0" max="100">
+                  </div>
+                </div>
+
+                <button onclick="runLabCustomExtract()" class="btn-primary" style="margin-top: 6px;">
+                  ⚡ ÖZEL VERİYİ ÇIKART &amp; ÖNİZLE
+                </button>
+
+                <div id="labResultBox" style="display: none; margin-top: 10px;">
+                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                    <span style="font-size: 12px; color: var(--accent-green); font-weight: 600;" id="labBytesCount">0 Bayt Çıkarıldı</span>
+                    <button id="btnLabDownload" class="btn-secondary" style="font-size: 11px; padding: 2px 8px;">⬇️ .bin İndir</button>
+                  </div>
+                  <pre id="labAsciiPreview" class="code-box" style="max-height: 120px; font-size: 11px;"></pre>
+                </div>
+              </div>
+            </div>
+
+            <!-- 2. Image Combiner (XOR / DIFF) -->
+            <div class="card">
+              <div class="card-header">
+                <span class="card-title">🎭 Görsel Birleştirici &amp; Fark Analizi (Combiner)</span>
+              </div>
+              <div style="font-size: 13px; color: var(--text-muted); margin-bottom: 12px;">
+                İki görseli bitwise XOR, AND, OR veya mutlak fark (Diff) ile birleştirin:
+              </div>
+
+              <div style="display: flex; flex-direction: column; gap: 10px;">
+                <div>
+                  <label class="field-label">1. Görsel (Image A):</label>
+                  <input type="file" id="combinerFileA" class="text-input" accept="image/*">
+                </div>
+
+                <div>
+                  <label class="field-label">2. Görsel (Image B):</label>
+                  <input type="file" id="combinerFileB" class="text-input" accept="image/*">
+                </div>
+
+                <div>
+                  <label class="field-label">Birleştirme İşlemi:</label>
+                  <select id="combinerOp" class="text-input">
+                    <option value="XOR">XOR (Bitwise Exclusive OR - Klasik Stego)</option>
+                    <option value="DIFF">DIFF (Mutlak Piksel Farkı / Abs Diff)</option>
+                    <option value="SUB">SUB (Görsel A - Görsel B Çıkarma)</option>
+                    <option value="ADD">ADD (Piksel Değerlerini Ekleme)</option>
+                    <option value="AND">AND (Bitwise AND)</option>
+                    <option value="OR">OR (Bitwise OR)</option>
+                  </select>
+                </div>
+
+                <button onclick="runLabImageCombiner()" class="btn-primary" style="margin-top: 6px;">
+                  ⚡ GÖRSELLERİ BİRLEŞTİR
+                </button>
+
+                <div id="combinerResultBox" style="display: none; text-align: center; margin-top: 10px;">
+                  <div style="font-size: 12px; color: var(--accent-cyan); margin-bottom: 6px;" id="combinerResultTitle">Birleşim Sonucu:</div>
+                  <img id="combinerResultImg" src="" style="max-width: 100%; max-height: 280px; border-radius: 6px; border: 1px solid var(--border-color); cursor: zoom-in;">
+                </div>
+              </div>
+            </div>
+
+          </div>
+        </div>
+
+        <!-- SEKME 6: EXIF METADATA -->
         <div id="pane-exif" class="tab-pane">
           <div class="card">
             <div class="card-header">
@@ -295,7 +454,7 @@
           </div>
         </div>
 
-        <!-- SEKME 6: HAM ARAÇ RAPORLARI -->
+        <!-- SEKME 7: HAM ARAÇ RAPORLARI -->
         <div id="pane-raw" class="tab-pane">
           <div class="card">
             <div class="card-header">

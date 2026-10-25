@@ -2,6 +2,7 @@ import os
 import re
 import io
 import sys
+import uuid
 import json
 import html
 import shutil
@@ -10,10 +11,14 @@ import datetime
 import contextlib
 from typing import Optional, List, Dict, Any
 
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Query
-from fastapi.responses import FileResponse, JSONResponse, HTMLResponse
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Query, BackgroundTasks
+from fastapi.responses import FileResponse, JSONResponse, HTMLResponse, StreamingResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+from stegsolve.core.engine import StegoEngine
+from stegsolve.core.models import AnalysisContext
+from stegsolve.lab.extractor import extract_custom_data
+from stegsolve.lab.combiner import combine_images
 from Stegsolve import StegoAnalyzer
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -37,6 +42,13 @@ app = FastAPI(
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 if os.path.exists(TESTIMAGES_DIR):
     app.mount("/testimages", StaticFiles(directory=TESTIMAGES_DIR), name="testimages")
+if os.path.exists(UPLOADS_DIR):
+    app.mount("/uploads", StaticFiles(directory=UPLOADS_DIR), name="uploads")
+
+
+# Memory caches
+active_tasks: Dict[str, dict] = {}
+lab_data_cache: Dict[str, bytes] = {}
 
 
 def _sanitize_filename(filename: str) -> str:
@@ -91,7 +103,6 @@ def _scan_magic_landmarks(data: bytes) -> List[Dict[str, Any]]:
             idx = data.find(sig, start)
             if idx == -1:
                 break
-            # JPEG marker'larının gerçek segment olup olmadığını doğrula
             if sig in (b'\xff\xc0', b'\xff\xc2', b'\xff\xfe') and idx > 65536:
                 start = idx + 1
                 continue
@@ -99,7 +110,7 @@ def _scan_magic_landmarks(data: bytes) -> List[Dict[str, Any]]:
                 seen_offsets.add(idx)
                 landmarks.append({
                     "offset": idx,
-                    "hex": f"0x{idx:X}",
+                    "hex_offset": f"0x{idx:08X}",
                     "label": label
                 })
                 count += 1
@@ -110,19 +121,35 @@ def _scan_magic_landmarks(data: bytes) -> List[Dict[str, Any]]:
 
 
 def _load_or_build_report_summary(report_dir: str) -> Dict[str, Any]:
-    """report_data.json varsa okur, yoksa mevcut rapor dosyalarından geriye dönük oluşturur."""
+    """report_summary.json veya report_data.json varsa okur, yoksa geriye dönük oluşturur."""
     report_id = os.path.basename(report_dir)
-    json_path = os.path.join(report_dir, "report_data.json")
-    if os.path.exists(json_path):
-        try:
-            with open(json_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                data["report_id"] = report_id
-                return data
-        except Exception:
-            pass
 
-    # Eski rapor klasörleri için geriye dönük otomatik özet oluşturma
+    # 1. report_summary.json veya report_data.json varsa oku
+    for cand in ["report_summary.json", "report_data.json"]:
+        json_path = os.path.join(report_dir, cand)
+        if os.path.exists(json_path):
+            try:
+                with open(json_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                    data["report_id"] = report_id
+                    # Ensure backward compatibility keys
+                    if "gallery_images" not in data:
+                        gallery = []
+                        if os.path.isfile(os.path.join(report_dir, "bit_planes_overview.png")):
+                            gallery.append({"title": "Bit Düzlemleri Izgarası (Grid)", "src": "bit_planes_overview.png"})
+                        if os.path.isfile(os.path.join(report_dir, "stego_heatmap.png")):
+                            gallery.append({"title": "LSB Entropi Isı Haritası (Heatmap)", "src": "stego_heatmap.png"})
+                        bp_dir = os.path.join(report_dir, "bit_planes")
+                        if os.path.exists(bp_dir):
+                            for bp_file in sorted(os.listdir(bp_dir)):
+                                if bp_file.endswith(".png"):
+                                    gallery.append({"title": bp_file.replace(".png", "").replace("_", " "), "src": f"bit_planes/{bp_file}"})
+                        data["gallery_images"] = gallery
+                    return data
+            except Exception:
+                pass
+
+    # 2. Eski rapor klasörleri için geriye dönük otomatik özet oluşturma
     base_match = re.match(r'^(.+)_\d{8}_\d{6}_reports$', report_id)
     base_name = base_match.group(1) if base_match else report_id.replace("_reports", "")
 
@@ -136,11 +163,6 @@ def _load_or_build_report_summary(report_dir: str) -> Dict[str, Any]:
             for fl in flag_pattern.findall(raw_flags_text):
                 if fl not in flags:
                     flags.append(fl)
-            for line in raw_flags_text.splitlines():
-                if "Parola/Bayrak:" in line or "Bayrak/Metin:" in line:
-                    val = line.split(":", 1)[1].strip()
-                    if val and val not in flags:
-                        flags.append(val)
 
     bit_planes_dir = os.path.join(report_dir, "bit_planes")
     grid_img = None
@@ -179,7 +201,7 @@ def _load_or_build_report_summary(report_dir: str) -> Dict[str, Any]:
                     })
 
     extracted_files = []
-    for sdir in ["steghide_extracted", "zsteg_extracted", "extracted", "decoded_files"]:
+    for sdir in ["steghide_extracted", "zsteg_extracted", "extracted", "decoded_files", "extracted_files"]:
         full_sdir = os.path.join(report_dir, sdir)
         if os.path.exists(full_sdir):
             for root, _, files in os.walk(full_sdir):
@@ -189,8 +211,11 @@ def _load_or_build_report_summary(report_dir: str) -> Dict[str, Any]:
                     ext_low = os.path.splitext(fn)[1].lower()
                     extracted_files.append({
                         "filename": fn,
+                        "name": fn,
                         "relpath": rel,
+                        "path": rel,
                         "size": os.path.getsize(fp),
+                        "size_bytes": os.path.getsize(fp),
                         "source": sdir,
                         "is_image": ext_low in ['.png', '.jpg', '.jpeg', '.bmp', '.gif', '.webp'],
                         "is_text": ext_low in ['.txt', '.xml', '.json', '.md', '.csv'],
@@ -206,6 +231,8 @@ def _load_or_build_report_summary(report_dir: str) -> Dict[str, Any]:
         ("binwalk_report.txt", "📦 Binwalk Gömülü Veri"),
         ("exif_report.txt", "🏷️ ExifTool Metadata"),
         ("strings_report.txt", "📜 Strings Raporu"),
+        ("FOUND_FLAGS.txt", "🚩 Bulunan Bayraklar"),
+        ("writeup.md", "📝 CTF Writeup")
     ]
     available_reports = []
     for rf, title in report_files:
@@ -213,8 +240,14 @@ def _load_or_build_report_summary(report_dir: str) -> Dict[str, Any]:
             available_reports.append({"filename": rf, "title": title})
 
     gallery_images = []
-    if grid_img:
+    if os.path.isfile(os.path.join(report_dir, "bit_planes_overview.png")):
+        gallery_images.append({"title": "Bit Düzlemleri Izgarası (Grid)", "src": "bit_planes_overview.png"})
+    elif grid_img:
         gallery_images.append({"title": "Bit Düzlemleri Izgarası (Grid)", "src": grid_img})
+
+    if os.path.isfile(os.path.join(report_dir, "stego_heatmap.png")):
+        gallery_images.append({"title": "LSB Entropi Isı Haritası (Heatmap)", "src": "stego_heatmap.png"})
+
     for bp in bit_planes:
         gallery_images.append({"title": bp["label"], "src": bp["src"]})
 
@@ -240,8 +273,6 @@ def _load_or_build_report_summary(report_dir: str) -> Dict[str, Any]:
         "strings_findings": {},
         "grid_img": grid_img,
         "bit_planes": bit_planes,
-        "spec_img": None,
-        "fixed_img": None,
         "gallery_images": gallery_images,
         "reports": available_reports
     }
@@ -250,33 +281,36 @@ def _load_or_build_report_summary(report_dir: str) -> Dict[str, Any]:
 def _execute_analysis(
     target_path: str,
     passphrase: Optional[str] = None,
-    zsteg_all: bool = False
+    zsteg_all: bool = False,
+    event_callback=None
 ) -> Dict[str, Any]:
-    """StegoAnalyzer'ı çalıştırır, konsol çıktılarını yakalar ve yapılandırılmış JSON sonucunu döndürür."""
+    """StegoEngine çalıştırır, konsol ve yapılandırılmış özet döndürür."""
     base_name = os.path.splitext(os.path.basename(target_path))[0]
     timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     report_id = f"{base_name}_{timestamp}_reports"
     output_dir = os.path.join(REPORTS_ROOT, report_id)
 
+    engine = StegoEngine()
     log_buffer = io.StringIO()
+
     with contextlib.redirect_stdout(log_buffer):
-        analyzer = StegoAnalyzer(
+        summary = engine.analyze(
             file_path=target_path,
             output_dir=output_dir,
-            save_separate=True,
             passphrase=passphrase if passphrase else None,
             zsteg_all=zsteg_all,
-            open_browser=False
+            save_separate=True,
+            event_callback=event_callback
         )
-        analyzer.start_analysis()
 
     console_log = log_buffer.getvalue()
-    with open(os.path.join(output_dir, "console_log.txt"), "w", encoding="utf-8") as lf:
+    console_log_path = os.path.join(output_dir, "console_log.txt")
+    with open(console_log_path, "w", encoding="utf-8") as lf:
         lf.write(console_log)
 
-    summary = _load_or_build_report_summary(output_dir)
-    summary["console_log"] = console_log
-    return summary
+    enriched = _load_or_build_report_summary(output_dir)
+    enriched["console_log"] = console_log
+    return enriched
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -290,7 +324,7 @@ async def index():
 
 @app.get("/api/system-status")
 async def system_status():
-    tools = ["exiftool", "binwalk", "steghide", "zsteg", "ffmpeg", "strings", "tesseract", "djpeg", "stegseek"]
+    tools = ["exiftool", "binwalk", "steghide", "zsteg", "ffmpeg", "strings", "tesseract", "djpeg"]
     status = {}
     for t in tools:
         path = shutil.which(t)
@@ -305,6 +339,7 @@ async def system_status():
     dict_ready = os.path.exists("words.txt") or os.path.exists("/usr/share/dict/words")
     return {
         "platform": sys.platform,
+        "version": "2.0.0",
         "dictionary_ready": dict_ready,
         "tools": status
     }
@@ -360,7 +395,6 @@ async def list_demos():
 @app.get("/api/history")
 async def list_history():
     items = []
-    # 1. reports/ dizinindeki raporlar
     if os.path.exists(REPORTS_ROOT):
         for d in os.listdir(REPORTS_ROOT):
             dp = os.path.join(REPORTS_ROOT, d)
@@ -375,7 +409,6 @@ async def list_history():
                     "extracted_count": len(summary.get("extracted_files", [])),
                     "mtime": os.path.getmtime(dp)
                 })
-    # 2. Kök dizindeki mevcut *_reports klasörleri
     for d in os.listdir(BASE_DIR):
         dp = os.path.join(BASE_DIR, d)
         if os.path.isdir(dp) and d.endswith("_reports"):
@@ -392,6 +425,109 @@ async def list_history():
 
     items.sort(key=lambda x: x["mtime"], reverse=True)
     return {"history": items[:30]}
+
+
+# -------------------------------------------------------------
+# SSE Live Streaming & Background Tasks
+# -------------------------------------------------------------
+@app.post("/api/analyze-task")
+async def start_analyze_task(
+    file: Optional[UploadFile] = File(None),
+    demo_filename: Optional[str] = Form(None),
+    passphrase: Optional[str] = Form(None),
+    zsteg_all: bool = Form(False)
+):
+    """Analizi başlatır, canlı terminal ve ilerleme akışı için task_id döner."""
+    if file:
+        safe_name = _sanitize_filename(file.filename or "sample.png")
+        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        target_path = os.path.join(UPLOADS_DIR, f"{timestamp}_{safe_name}")
+        content = await file.read()
+        if len(content) > MAX_UPLOAD_SIZE:
+            raise HTTPException(status_code=413, detail="Dosya boyutu 100 MB sınırını aşıyor.")
+        if len(content) == 0:
+            raise HTTPException(status_code=400, detail="Boş dosya yüklendi.")
+        with open(target_path, "wb") as f:
+            f.write(content)
+    elif demo_filename:
+        safe_name = _sanitize_filename(demo_filename)
+        target_path = os.path.join(TESTIMAGES_DIR, safe_name)
+        if not os.path.isfile(target_path):
+            raise HTTPException(status_code=404, detail="Demo dosyası bulunamadı.")
+    else:
+        raise HTTPException(status_code=400, detail="Analiz edilecek dosya sağlanmadı.")
+
+    task_id = uuid.uuid4().hex[:12]
+    queue: asyncio.Queue = asyncio.Queue()
+    active_tasks[task_id] = {
+        "queue": queue,
+        "history": [],
+        "completed": False
+    }
+
+    # Run analysis in background thread
+    loop = asyncio.get_running_loop()
+
+    def event_emitter(ev):
+        ev_dict = ev.to_dict() if hasattr(ev, "to_dict") else ev
+        def push():
+            active_tasks[task_id]["history"].append(ev_dict)
+            queue.put_nowait(ev_dict)
+        loop.call_soon_threadsafe(push)
+
+    def run_worker():
+        try:
+            summary = _execute_analysis(
+                target_path=target_path,
+                passphrase=passphrase,
+                zsteg_all=zsteg_all,
+                event_callback=event_emitter
+            )
+            done_ev = {"stage": "complete", "progress": 100, "message": "Analiz tamamlandı!", "summary": summary}
+            def push_done():
+                active_tasks[task_id]["history"].append(done_ev)
+                active_tasks[task_id]["completed"] = True
+                queue.put_nowait(done_ev)
+            loop.call_soon_threadsafe(push_done)
+        except Exception as e:
+            err_ev = {"stage": "error", "progress": 100, "message": f"Hata: {str(e)}"}
+            def push_err():
+                active_tasks[task_id]["history"].append(err_ev)
+                active_tasks[task_id]["completed"] = True
+                queue.put_nowait(err_ev)
+            loop.call_soon_threadsafe(push_err)
+
+    asyncio.create_task(asyncio.to_thread(run_worker))
+
+    return {"task_id": task_id}
+
+
+@app.get("/api/stream/{task_id}")
+async def stream_analysis_progress(task_id: str):
+    """Server-Sent Events (SSE) ile canlı ilerleme ve terminal loglarını aktarır."""
+    if task_id not in active_tasks:
+        raise HTTPException(status_code=404, detail="Aktif görev bulunamadı.")
+
+    task_data = active_tasks[task_id]
+    queue = task_data["queue"]
+
+    async def event_generator():
+        # 1. Önce geçmiş olayları gönder
+        sent_indices = 0
+        for ev in list(task_data["history"]):
+            sent_indices += 1
+            yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+            if ev.get("stage") in ("complete", "error"):
+                return
+
+        # 2. Canlı olayları kuyruktan bekle
+        while True:
+            msg = await queue.get()
+            yield f"data: {json.dumps(msg, ensure_ascii=False)}\n\n"
+            if msg.get("stage") in ("complete", "error"):
+                break
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream")
 
 
 @app.post("/api/analyze")
@@ -497,7 +633,8 @@ async def get_raw_report_text(report_id: str, report_file: str):
         "strings_report.txt",
         "FOUND_FLAGS.txt",
         "extracted_metadata.xml",
-        "console_log.txt"
+        "console_log.txt",
+        "writeup.md"
     }
     if report_file not in allowed_files:
         raise HTTPException(status_code=400, detail="Geçersiz rapor dosyası adı.")
@@ -511,6 +648,125 @@ async def get_raw_report_text(report_id: str, report_file: str):
     return {"filename": report_file, "content": content}
 
 
+@app.get("/api/report/{report_id}/writeup")
+async def download_writeup_markdown(report_id: str):
+    """Analiz edilen CTF sorusunun hazır Markdown Writeup dokümanını indirir."""
+    report_dir = _resolve_report_dir(report_id)
+    writeup_path = os.path.join(report_dir, "writeup.md")
+    if not os.path.isfile(writeup_path):
+        raise HTTPException(status_code=404, detail="Writeup dokümanı bulunamadı.")
+    return FileResponse(
+        writeup_path,
+        media_type="text/markdown",
+        filename=f"{report_id}_writeup.md"
+    )
+
+
+# -------------------------------------------------------------
+# İnteraktif Laboratuvar (Custom Data Extractor & Image Combiner)
+# -------------------------------------------------------------
+@app.post("/api/lab/extract")
+async def lab_custom_extract(payload: Dict[str, Any]):
+    """İnteraktif özel kanal, bit ve sıralama seçimiyle görselden veri çeker."""
+    report_id = payload.get("report_id", "")
+    filename = payload.get("filename", "")
+    demo = payload.get("demo", "")
+
+    # Resolve target image
+    target_img = None
+    if demo:
+        cand = os.path.join(TESTIMAGES_DIR, _sanitize_filename(demo))
+        if os.path.isfile(cand):
+            target_img = cand
+    elif report_id:
+        report_dir = _resolve_report_dir(report_id)
+        if filename:
+            cand = os.path.abspath(os.path.join(report_dir, filename))
+            if cand.startswith(os.path.abspath(report_dir)) and os.path.isfile(cand):
+                target_img = cand
+        if not target_img:
+            # Fallback to source image in report summary
+            summ = _load_or_build_report_summary(report_dir)
+            if summ.get("file_path") and os.path.isfile(summ["file_path"]):
+                target_img = summ["file_path"]
+
+    if not target_img:
+        raise HTTPException(status_code=400, detail="Hedef görsel bulunamadı.")
+
+    channels = payload.get("channels", ["R", "G", "B"])
+    bits = payload.get("bits", [0])
+    order = payload.get("order", "row_first")
+    bit_order = payload.get("bit_order", "msb_first")
+    step = int(payload.get("step", 1))
+    offset = int(payload.get("offset", 0))
+
+    try:
+        res = extract_custom_data(
+            image_path=target_img,
+            channels=channels,
+            bits=bits,
+            order=order,
+            bit_order=bit_order,
+            step=step,
+            offset=offset,
+            max_bytes=16384
+        )
+        token = uuid.uuid4().hex[:16]
+        lab_data_cache[token] = res["raw_bytes"]
+        return {
+            "ascii_preview": res["ascii_preview"],
+            "hex_preview": res["hex_preview"],
+            "base64_preview": res["base64_preview"],
+            "total_bytes": res["total_bytes"],
+            "download_token": token
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Özel çıkarma hatası: {str(e)}")
+
+
+@app.get("/api/lab/download-raw")
+async def lab_download_raw_bytes(token: str = Query(...)):
+    """Çıkarılan ham binary veriyi .bin dosyası olarak indirir."""
+    if token not in lab_data_cache:
+        raise HTTPException(status_code=404, detail="İndirme bağlantısı geçersiz veya süresi doldu.")
+    data = lab_data_cache[token]
+    return Response(
+        content=data,
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": 'attachment; filename="stegsolve_extracted_data.bin"'}
+    )
+
+
+@app.post("/api/lab/combine")
+async def lab_combine_images(
+    file_a: UploadFile = File(...),
+    file_b: UploadFile = File(...),
+    operation: str = Form("XOR")
+):
+    """İki görseli bitwise veya aritmetik işlemle (XOR, OR, AND, ADD, SUB, DIFF) birleştirir."""
+    ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    path_a = os.path.join(UPLOADS_DIR, f"{ts}_combine_a_{_sanitize_filename(file_a.filename)}")
+    path_b = os.path.join(UPLOADS_DIR, f"{ts}_combine_b_{_sanitize_filename(file_b.filename)}")
+    out_path = os.path.join(UPLOADS_DIR, f"{ts}_combined_{operation.lower()}.png")
+
+    with open(path_a, "wb") as fa:
+        fa.write(await file_a.read())
+    with open(path_b, "wb") as fb:
+        fb.write(await file_b.read())
+
+    try:
+        combine_images(path_a, path_b, operation, out_path)
+        return {
+            "operation": operation,
+            "result_url": f"/uploads/{os.path.basename(out_path)}"
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Görsel birleştirme hatası: {str(e)}")
+
+
+# -------------------------------------------------------------
+# Hex Viewer & Dosya Sunumu
+# -------------------------------------------------------------
 @app.get("/api/report/{report_id}/hex")
 async def get_file_hex_view(
     report_id: str,
@@ -528,7 +784,6 @@ async def get_file_hex_view(
     else:
         target_file = summary.get("file_path", "")
         if not target_file or not os.path.isfile(target_file):
-            # Yedek olarak testimages veya uploads içinde dosya adını ara
             fn = summary.get("file_name", "")
             cand_test = os.path.join(TESTIMAGES_DIR, fn)
             if os.path.isfile(cand_test):
@@ -538,7 +793,6 @@ async def get_file_hex_view(
 
     total_size = os.path.getsize(target_file)
     safe_offset = min(offset, max(0, total_size - 1)) if total_size > 0 else 0
-    # 16-byte hizalaması
     aligned_offset = (safe_offset // 16) * 16
 
     with open(target_file, "rb") as f:

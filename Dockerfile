@@ -27,12 +27,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get purge -y --auto-remove build-essential ruby-dev \
     && rm -rf /var/lib/apt/lists/*
 
+# Non-root appuser oluştur (AppSec & Docker Hardening)
+RUN useradd -u 1000 -m -s /bin/bash appuser && \
+    mkdir -p /app/uploads /app/reports && \
+    chown -R appuser:appuser /app
+
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
+RUN chown -R appuser:appuser /app
 
-RUN mkdir -p /app/uploads /app/reports
+USER appuser
 
 EXPOSE 8000
 
