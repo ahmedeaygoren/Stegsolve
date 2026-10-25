@@ -75,47 +75,140 @@ def _resolve_report_dir(report_id: str) -> str:
 
 
 def _scan_magic_landmarks(data: bytes) -> List[Dict[str, Any]]:
-    """Hex Viewer için dosya içindeki önemli Magic Bytes ve yapısal marker noktalarını tespit eder."""
+    """Hex Viewer için dosya formatına duyarlı (format-aware) yapısal işaretçileri
+    ve gerçek gömülü dosya (magic bytes) konumlarını tespit eder.
+    Sıkıştırılmış veri (PNG IDAT, JPEG DCT) içindeki tesadüfi 2 baytlık sahte pozitifleri filtreler.
+    """
     landmarks: List[Dict[str, Any]] = []
 
-    magic_patterns = [
-        (b'\xff\xd8\xff', "JPEG SOI (Başlangıç)"),
-        (b'\xff\xc0', "JPEG SOF0 (Baseline Frame Boyut Başlığı)"),
-        (b'\xff\xc2', "JPEG SOF2 (Progressive Frame Boyut Başlığı)"),
-        (b'\xff\xfe', "JPEG COM (Yorum Segmenti)"),
-        (b'\xff\xd9', "JPEG EOI (Görsel Bitişi)"),
-        (b'\x89PNG\r\n\x1a\n', "PNG İmzası"),
-        (b'IHDR', "PNG IHDR Chunk (Boyut & CRC)"),
-        (b'IEND', "PNG IEND Chunk (Görsel Bitişi)"),
-        (b'PK\x03\x04', "ZIP Arşivi (PK\\x03\\x04 Gömülü Dosya)"),
-        (b'Rar!\x1a\x07', "RAR Arşivi İmzası"),
-        (b'7z\xbc\xaf\x27\x1c', "7-Zip Arşivi İmzası"),
-        (b'%PDF-', "PDF Dokümanı İmzası"),
-        (b'\x7fELF', "ELF Çalıştırılabilir İmzası"),
-        (b'RIFF', "RIFF / WAV / AVI Başlığı"),
-    ]
+    def _scan_embedded(d: bytes, base: int, lms: List[Dict[str, Any]]):
+        sigs = [
+            (b'PK\x03\x04', "ZIP Arşivi (PK\\x03\\x04 Gömülü Dosya)"),
+            (b'PK\x05\x06', "ZIP EOCD (Merkezi Dizin Bitişi)"),
+            (b'Rar!\x1a\x07', "RAR Arşivi İmzası"),
+            (b'7z\xbc\xaf\x27\x1c', "7-Zip Arşivi İmzası"),
+            (b'%PDF-', "PDF Dokümanı İmzası"),
+            (b'\x7fELF', "ELF Çalıştırılabilir İmzası"),
+            (b'\xff\xd8\xff', "Gömülü JPEG Görseli (SOI)"),
+            (b'\x89PNG\r\n\x1a\n', "Gömülü PNG Görseli"),
+            (b'RIFF', "RIFF / WAV / AVI Başlığı"),
+        ]
+        seen = {(x["offset"], x["label"]) for x in lms}
+        for sig, lbl in sigs:
+            st = 0
+            cnt = 0
+            while cnt < 6:
+                idx = d.find(sig, st)
+                if idx == -1:
+                    break
+                abs_off = base + idx
+                if (abs_off, lbl) not in seen:
+                    seen.add((abs_off, lbl))
+                    lms.append({
+                        "offset": abs_off,
+                        "hex_offset": f"0x{abs_off:08X}",
+                        "label": lbl
+                    })
+                    cnt += 1
+                st = idx + len(sig)
 
-    seen_offsets = set()
-    for sig, label in magic_patterns:
-        start = 0
-        count = 0
-        while count < 8:
-            idx = data.find(sig, start)
-            if idx == -1:
+    # 1. DOSYA BİR PNG İSE:
+    if data.startswith(b'\x89PNG\r\n\x1a\n'):
+        landmarks.append({"offset": 0, "hex_offset": "0x00000000", "label": "PNG İmzası"})
+        offset = 8
+        iend_end = None
+        while offset + 8 <= len(data):
+            try:
+                length = int.from_bytes(data[offset:offset+4], "big")
+                ctype = data[offset+4:offset+8].decode("latin-1", errors="replace")
+            except Exception:
                 break
-            if sig in (b'\xff\xc0', b'\xff\xc2', b'\xff\xfe') and idx > 65536:
-                start = idx + 1
-                continue
-            if idx not in seen_offsets:
-                seen_offsets.add(idx)
-                landmarks.append({
-                    "offset": idx,
-                    "hex_offset": f"0x{idx:08X}",
-                    "label": label
-                })
-                count += 1
-            start = idx + len(sig)
+            chunk_crc_end = offset + 8 + length + 4
 
+            if ctype == "IHDR":
+                landmarks.append({"offset": offset, "hex_offset": f"0x{offset:08X}", "label": "PNG IHDR Chunk (Görsel Başlığı)"})
+            elif ctype == "PLTE":
+                landmarks.append({"offset": offset, "hex_offset": f"0x{offset:08X}", "label": "PNG PLTE Chunk (Renk Tablosu)"})
+            elif ctype == "IDAT":
+                if not any("IDAT" in lm["label"] for lm in landmarks):
+                    landmarks.append({"offset": offset, "hex_offset": f"0x{offset:08X}", "label": "PNG IDAT (Piksel Verisi Başlangıcı)"})
+            elif ctype in ("tEXt", "zTXt", "iTXt"):
+                landmarks.append({"offset": offset, "hex_offset": f"0x{offset:08X}", "label": f"PNG {ctype} (Metin Metadata)"})
+            elif ctype == "IEND":
+                landmarks.append({"offset": offset, "hex_offset": f"0x{offset:08X}", "label": "PNG IEND Chunk (Görsel Bitişi)"})
+                iend_end = chunk_crc_end
+                break
+
+            if chunk_crc_end <= offset:
+                break
+            offset = chunk_crc_end
+
+        if iend_end and iend_end < len(data):
+            trailing_len = len(data) - iend_end
+            landmarks.append({
+                "offset": iend_end,
+                "hex_offset": f"0x{iend_end:08X}",
+                "label": f"⚠️ PNG Overlay / Trailing Data ({trailing_len} bayt)"
+            })
+            _scan_embedded(data[iend_end:], iend_end, landmarks)
+
+        landmarks.sort(key=lambda x: x["offset"])
+        return landmarks[:25]
+
+    # 2. DOSYA BİR JPEG İSE:
+    if data.startswith(b'\xff\xd8'):
+        landmarks.append({"offset": 0, "hex_offset": "0x00000000", "label": "JPEG SOI (Görsel Başlangıcı)"})
+        offset = 2
+        eoi_found = None
+        while offset < len(data) - 1:
+            if data[offset] == 0xFF:
+                marker = data[offset + 1]
+                if marker in (0x00, 0xFF):
+                    offset += 1
+                    continue
+                if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC4, 0xDB, 0xDD, 0xFE) or (0xE0 <= marker <= 0xEF):
+                    seg_len = int.from_bytes(data[offset+2:offset+4], "big") if offset + 4 <= len(data) else 0
+                    lbl_map = {
+                        0xC0: "JPEG SOF0 (Baseline Frame)",
+                        0xC2: "JPEG SOF2 (Progressive Frame)",
+                        0xFE: "JPEG COM (Yorum Segmenti)",
+                        0xE0: "JPEG APP0 (JFIF Başlığı)",
+                        0xE1: "JPEG APP1 (EXIF/XMP Başlığı)",
+                        0xDB: "JPEG DQT (Kuantalama Tablosu)",
+                        0xC4: "JPEG DHT (Huffman Tablosu)"
+                    }
+                    lbl = lbl_map.get(marker)
+                    if lbl:
+                        landmarks.append({"offset": offset, "hex_offset": f"0x{offset:08X}", "label": lbl})
+                    offset += 2 + seg_len
+                    continue
+                elif marker == 0xDA:
+                    landmarks.append({"offset": offset, "hex_offset": f"0x{offset:08X}", "label": "JPEG SOS (Piksel Verisi Başlangıcı)"})
+                    eoi_idx = data.find(b'\xff\xd9', offset + 2)
+                    if eoi_idx != -1:
+                        landmarks.append({"offset": eoi_idx, "hex_offset": f"0x{eoi_idx:08X}", "label": "JPEG EOI (Görsel Bitişi)"})
+                        eoi_found = eoi_idx + 2
+                    break
+                elif marker == 0xD9:
+                    landmarks.append({"offset": offset, "hex_offset": f"0x{offset:08X}", "label": "JPEG EOI (Görsel Bitişi)"})
+                    eoi_found = offset + 2
+                    break
+            offset += 1
+
+        if eoi_found and eoi_found < len(data):
+            trailing_len = len(data) - eoi_found
+            landmarks.append({
+                "offset": eoi_found,
+                "hex_offset": f"0x{eoi_found:08X}",
+                "label": f"⚠️ JPEG Overlay ({trailing_len} bayt)"
+            })
+            _scan_embedded(data[eoi_found:], eoi_found, landmarks)
+
+        landmarks.sort(key=lambda x: x["offset"])
+        return landmarks[:25]
+
+    # 3. GENEL İKİLİ DOSYALAR İÇİN:
+    _scan_embedded(data, 0, landmarks)
     landmarks.sort(key=lambda x: x["offset"])
     return landmarks[:25]
 
